@@ -24,7 +24,7 @@ DRAIN_AT = 3
 
 # 轮询与转场判据（用户实测：野外 8~10 秒一次遭遇战，战斗持续 5~7 秒）
 POLL_SECONDS = 3.0       # 每 3 秒扫一次追踪栏
-SCENE_HOLD = 3           # 当前场景连续 3 帧都没有未完成目标才允许转场（约 9 秒）
+SCENE_HOLD_SECONDS = 30.0  # 本图连续 30 秒都没有未完成目标，才允许转场（用户要求）
 EMPTY_HOLD = 2           # 候选为空连续 2 帧才判定「没活可干」
 TRAVEL_COOLDOWN = 45.0   # 两次转场最小间隔，防止追踪栏抖动来回传送
 UNKNOWN_GIVEUP = 10      # 某目标连续 10 帧读不出（约 30 秒）才不再算它有活
@@ -169,7 +169,7 @@ class TrackerRun:
         self.last_scene: str | None = None
         self.progress_memory: dict[tuple, tuple] = {}
         self.unknown_streak: dict[tuple, int] = {}
-        self.leave_streak = 0
+        self.leave_since: float | None = None   # 本图第一次被判定「没活」的时刻
         self.empty_streak = 0
         self.travel_at = 0.0
         self.data = self._load()
@@ -250,7 +250,7 @@ class TrackerRun:
             existing=device.current_delivery_entries(panel)
             if existing:
                 self._deliver(device,existing[0])
-                self.leave_streak = self.empty_streak = 0
+                self.leave_since = None; self.empty_streak = 0
                 return dict(scanned=len(existing),ready=len(existing),delivered=1,active=len(existing)-1,battle=False,holding=False)
         if replenish or self.gate.phase!="scan":
             # 每次启动及每次确认交付后的补单都无条件经过榜单，不读取右栏容量来跳过。
@@ -283,28 +283,36 @@ class TrackerRun:
             # 每次只提交一项；批次后重新走榜单回执并从新画面重扫，
             # 这使后续同名任务按当前 NPC 列表重新配对。
             self._deliver(device,ready[0]); delivered=1; self.last_scene=None
-            self.leave_streak = self.empty_streak = 0
+            self.leave_since = None; self.empty_streak = 0
         else:
             candidates=scene_candidates(active.values(), self.progress_memory, self.unknown_streak)
             if not candidates:
                 self.empty_streak += 1
                 if self.empty_streak >= EMPTY_HOLD: self.last_scene = None
+                self.leave_since = None
                 holding=True
+            elif current is None:
+                # 刚启动或读不到当前场景（多半在城里）：直接出发，不用等 30 秒离场确认。
+                scene=candidates[0]
+                device.travel(scene); device.wait_field(scene)
+                self.travel_at=time.monotonic(); self.last_scene=scene
+                self.leave_since = None; self.empty_streak = 0
             elif current in candidates:
-                self.leave_streak = 0; self.empty_streak = 0
+                self.leave_since = None; self.empty_streak = 0
                 self.last_scene = current
             else:
-                # 本图看着「没活了」：连续 SCENE_HOLD 帧都是这样才走，挡住单帧 OCR 抖动。
-                self.leave_streak += 1
-                if self.leave_streak < SCENE_HOLD:
+                # 本图看着「没活了」：要连续 30 秒都没有未完成目标才走，挡住单帧 OCR 抖动。
+                now = time.monotonic()
+                if self.leave_since is None: self.leave_since = now
+                if now - self.leave_since < SCENE_HOLD_SECONDS:
                     holding=True
-                elif time.monotonic() - self.travel_at < TRAVEL_COOLDOWN:
+                elif now - self.travel_at < TRAVEL_COOLDOWN:
                     holding=True   # 刚转过场，冷却期内不再来回传
                 else:
                     scene=candidates[0]
                     device.travel(scene); device.wait_field(scene)
-                    self.travel_at=time.monotonic(); self.last_scene=scene
-                    self.leave_streak = self.empty_streak = 0
+                    self.travel_at=now; self.last_scene=scene
+                    self.leave_since = None; self.empty_streak = 0
         return {"scanned":len(rows),"ready":len(ready),"delivered":delivered,"active":len(active)-delivered,"battle":False,"holding":holding}
 
     def run(self,device,*,max_steps=None):
@@ -426,19 +434,27 @@ def live_verify(index, root, seconds, resume_board=False, resume_field=False, ba
             run.observe(rows)
             candidates=scene_candidates(rows, run.progress_memory, run.unknown_streak)
             if candidates and current in candidates:
-                run.leave_streak=run.empty_streak=0; run.last_scene=current
+                run.leave_since=None; run.empty_streak=0; run.last_scene=current
+            elif candidates and current is None:
+                # 刚启动或读不到当前场景（多半在城里）：直接出发，不等 30 秒。
+                key=candidates[0]
+                event('travel',scene=key);dev.travel(key);dev.wait_field(key)
+                run.travel_at=time.monotonic(); run.last_scene=key
+                run.leave_since=None; run.empty_streak=0
             elif candidates:
-                # 本图看起来没活了：连续 SCENE_HOLD 帧都是这样才真的转场，挡住单帧 OCR 抖动。
-                run.leave_streak+=1
-                if run.leave_streak>=SCENE_HOLD and time.monotonic()-run.travel_at>=TRAVEL_COOLDOWN:
+                # 本图看起来没活了：连续 30 秒都没有未完成目标才真的转场，挡住单帧 OCR 抖动。
+                now=time.monotonic()
+                if run.leave_since is None: run.leave_since=now
+                if now-run.leave_since>=SCENE_HOLD_SECONDS and now-run.travel_at>=TRAVEL_COOLDOWN:
                     key=candidates[0]
                     if current!=key:
                         event('travel',scene=key);dev.travel(key);dev.wait_field(key)
                         run.travel_at=time.monotonic()
-                    run.last_scene=key; run.leave_streak=run.empty_streak=0
+                    run.last_scene=key; run.leave_since=None; run.empty_streak=0
                 else:
-                    runlog.step('转场', f'本图可能已清空，等确认（{run.leave_streak}/{SCENE_HOLD}）', 'wait')
+                    runlog.step('转场', f'本图可能已清空，等待确认（{int(now-run.leave_since)}/{int(SCENE_HOLD_SECONDS)}s）', 'wait')
             else:
+                run.leave_since=None
                 run.empty_streak+=1
                 if run.empty_streak>=EMPTY_HOLD: run.last_scene=None
             if not candidates:

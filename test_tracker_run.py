@@ -81,15 +81,21 @@ class Tests(unittest.TestCase):
    with self.scan(rows): r.step(d)
    d.travel.assert_not_called()
 
- def test_scene_switch_only_after_hold_frames(self):
+ def test_scene_switch_only_after_thirty_seconds(self):
+  # 用户要求：本图连续 30 秒都没有未完成目标才允许转场，防 OCR 抖动横跳。
   done=self._scene_rows([("九里弹蜂","yufeng","done",None),("冒险雪鼠","bingshi","pending",{"current":0,"total":15})])
   d=Mock(); d.fill.return_value="accepted"; d.screen.return_value=FakeFrame(); d.current_scene.return_value="yufeng"
   r=tr.TrackerRun(Path(self.tmp.name)/"s.json")
-  for _ in range(tr.SCENE_HOLD-1):
-   with self.scan(done): r.step(d)
+  clock=[1000.0]
+  with patch.object(tr.time,"monotonic",lambda: clock[0]):
+   with self.scan(done): r.step(d)          # 第一次发现本图没活：开始计时
    d.travel.assert_not_called()
-  with self.scan(done): r.step(d)
-  d.travel.assert_called_once_with("bingshi")
+   clock[0]+=10.0
+   with self.scan(done): r.step(d)          # 10 秒：还不许走
+   d.travel.assert_not_called()
+   clock[0]+=21.0                           # 累计 31 秒
+   with self.scan(done): r.step(d)
+   d.travel.assert_called_once_with("bingshi")
 
  def test_battle_frame_never_decides_or_travels(self):
   d=Mock(); d.fill.return_value="accepted"; d.screen.return_value=FakeFrame(); d.current_scene.return_value="yufeng"
