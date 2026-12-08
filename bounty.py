@@ -194,6 +194,8 @@ CHAT_LINKS = {
     'npc_zahuo': '[@N|510|杂货店老板]',
     # 用户给的是 [@|465|酒店老板]，游戏不认（渲染成白色纯文本），必须是 [@N|465|...]
     'npc_jiudian': '[@N|465|酒店老板]',
+    # 首饰店老板：仙朵拉城的交付 NPC（用户可以手动接到他名下的悬赏）
+    'npc_shoushi': '[@N|519|首饰店老板]',
 }
 # 输入框限制「少于100字」，12 个链接共 163 字符，只能分条发。
 # 更要紧的是折行：日志区一行只放得下约 475px 的链接文字（第 6 个地图链接会被
@@ -204,7 +206,12 @@ CHAT_MESSAGES = [
     CHAT_LINKS['yunlu'],
     ''.join(CHAT_LINKS[k] for k in ('board', 'npc_dongxuan', 'npc_xianduola')),
     ''.join(CHAT_LINKS[k] for k in ('npc_jingling', 'npc_zahuo', 'npc_jiudian')),
+    ''.join(CHAT_LINKS[k] for k in ('npc_shoushi',)),
 ]
+# 已登记、但还没有文字模板和实测点击坐标的交付 NPC（首饰店老板 519 / 仙朵拉城）。
+# 这些 key 参与「发链接」与「传送」，但**不参与** chat_ready 的链接齐全校验，
+# 也不会被 chat_spot 拿去点未知坐标。实机裁好模板、测好坐标后从集合里删掉即可。
+CHAT_LINK_UNREADY = frozenset({'npc_shoushi'})
 # 链接 key -> templates/word 下的文字模板名
 CHAT_LINK_TEMPLATES = {
     'dongxuan': 'link_dongxuan',
@@ -823,7 +830,7 @@ def chat_ready(device, attempts=3):
         if chat_open(frame):
             frame = close_chat_settings(device)
         frame = chat_ensure_tall(device)
-        if all(chat_link_hit(frame, key) is not None for key in CHAT_LINKS):
+        if all(chat_link_hit(frame, key) is not None for key in CHAT_LINKS if key not in CHAT_LINK_UNREADY):
             return frame  # All required rendered links are usable; no send or settings needed.
         # Inspect the current send-channel selector, not unrelated messages in the log.
         team = any(text.strip() == '队伍' for _, text in ocr.read_lines(frame, (0, 800, 150, 900)))
@@ -831,7 +838,7 @@ def chat_ready(device, attempts=3):
             set_chat_channels(device, display=True, send=True)
             frame = chat_ensure_tall(device)
         frame = device.screen()
-        missing = [key for key in CHAT_LINKS if chat_link_hit(frame, key) is None]
+        missing = [key for key in CHAT_LINKS if key not in CHAT_LINK_UNREADY and chat_link_hit(frame, key) is None]
         if not missing:
             return frame
         # 野外怪物密，遭遇战会不停吃掉输入框和发送按钮的点击；
@@ -868,6 +875,9 @@ def chat_spot(frame, key):
     就在整块日志区里找图。两种情况都只返回「模板确实命中」的位置，
     不会去点一个没核对过的坐标。
     """
+    if key in CHAT_LINK_UNREADY:
+        raise RuntimeError(f'{key} 还没有链接模板和实测坐标：先在实机裁好模板、量出点击点，'
+                           f'把坐标补进 CHAT_LINK_SPOTS 并从 CHAT_LINK_UNREADY 移除')
     fixed = CHAT_LINK_SPOTS[key]
     box = (fixed[0] - 90, fixed[1] - 14, fixed[0] + 90, fixed[1] + 14)
     try:

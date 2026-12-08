@@ -26,6 +26,21 @@ class StartupChatTests(unittest.TestCase):
                 b.chat_ready(Mock())
             settings.assert_not_called()
 
+    def test_new_delivery_npc_is_registered_but_unready(self):
+        # 首饰店老板（519 / 仙朵拉城）已登记：参与发链接与传送，但还没有模板和实测坐标。
+        self.assertIn('npc_shoushi', b.CHAT_LINKS)
+        self.assertEqual(b.CHAT_LINKS['npc_shoushi'], '[@N|519|首饰店老板]')
+        self.assertEqual(b.NPC_BY_NAME['首饰店老板'], 'npc_shoushi')
+        self.assertTrue(b.CHAT_LINK_UNREADY <= set(b.CHAT_LINKS))
+        self.assertIn('npc_shoushi', b.CHAT_LINK_UNREADY)
+        self.assertNotIn('npc_shoushi', b.CHAT_LINK_SPOTS)
+        self.assertTrue(any('首饰店老板' in m for m in b.CHAT_MESSAGES))
+
+    def test_chat_spot_refuses_uncalibrated_link(self):
+        # 没模板、没坐标的链接绝不能拿去点：必须报明确的未校准错误，而不是乱点。
+        with self.assertRaisesRegex(RuntimeError, '还没有链接模板'):
+            b.chat_spot(Mock(), 'npc_shoushi')
+
     def test_gear_is_resolved_on_current_frame(self):
         d = Mock(); d.cmd.return_value = b''; frame = d.screen.return_value
         with patch.object(b, 'chat_open', return_value=False), patch.object(b, 'chat_gear_point', return_value=None) as gear:

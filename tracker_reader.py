@@ -11,7 +11,7 @@ import ocr,bounty
 TRACK=(1325,220,1590,716); TRACK_TEXT_X=1332; TRACK_ROW0=236; TRACK_PITCH=34.5; TRACK_MAX_ROWS=14; TRACK_BG=(1540,1588); TRACK_BG_MAX=135
 TASK_WORDS=("消灭矮人","巨峰神子","獠牙之主","前往消灭","环保使者","捣乱的动物","又是光舞幻蝶","还是光舞幻蝶","野兽骚动")
 CAPTURE_WORDS=("捕捉","捕获","捕抓","捉拿")
-NPC_BY_NAME={"东玄守卫队长":"npc_dongxuan","仙朵拉守卫队长":"npc_xianduola","精灵治安官":"npc_jingling","杂货店老板":"npc_zahuo","酒店老板":"npc_jiudian"}
+NPC_BY_NAME={"东玄守卫队长":"npc_dongxuan","仙朵拉守卫队长":"npc_xianduola","精灵治安官":"npc_jingling","杂货店老板":"npc_zahuo","酒店老板":"npc_jiudian","首饰店老板":"npc_shoushi"}
 MONSTER_SCENE=dict(bounty.MONSTER_SCENE); ROOT=Path(__file__).resolve().parent; TEMPLATE_DIR=ROOT/"templates"/"tracker"; MATCH_MIN=.80; MATCH_MARGIN=.20
 @lru_cache(maxsize=64)
 def _template(name):
