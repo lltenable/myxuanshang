@@ -8,6 +8,7 @@ def parse(lines):
             m=re.fullmatch(r'(收集|击败|击杀|消灭)([一-龥]+)(\d+)/([1-9]\d*)',s)
             if not m:return []
             verb,name,cur,total=m.groups()
-            if (verb=='收集' and name not in DROPS) or any(v in name for v in ('捕捉','收集','捕获','击败','击杀','消灭')) or int(cur)>int(total):return []
+            # 用户规则：除「捕捉」外全部接取，收集类不再限定在 DROPS 白名单里。
+            if any(v in name for v in ('捕捉','收集','捕获','击败','击杀','消灭')) or int(cur)>int(total):return []
             rows.append((verb,name,int(cur),int(total)))
     return rows

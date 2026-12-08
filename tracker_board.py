@@ -71,6 +71,13 @@ def edge_delta(a,b):
     import numpy as np
     return float(np.count_nonzero(a^b)/max(1,np.count_nonzero(a|b)))
 
+def _row_count(frame):
+    """榜单可见任务行数；读不出来返回 None（调用方退回边缘差判据）。"""
+    try:
+        return len(bounty.board_rows(frame))
+    except Exception:
+        return None
+
 def _ensure_board(device):
     frame = device.screen()
     if not bounty.board_open(frame):
@@ -104,8 +111,10 @@ def fill(device, *, capacity=25, report=None, prepared=False):
             for row in entries:
                 words=[t for y,t in board_lines if row[0]-6<=y<=row[3]+6]
                 report('board_row',row=list(row),text=words,prefilter='inspect_detail' if row in eligible else 'skip',counts=list(bounty.row_kills(frame,(row[2],row[3]))))
-        def refresh_excluded():
-            if not confirmed_exclusions(device,frame,entries,eligible,report):
+        def refresh_excluded(confirmed=None):
+            if confirmed is None:
+                confirmed=confirmed_exclusions(device,frame,entries,eligible,report)
+            if not confirmed:
                 if not accepted:raise UncertainReceipt('未逐行确认纯捕捉/收集，不刷新')
                 if report:report('partial_fill_preserved',accepted_this_fill=accepted,reason='unresolved_remaining_rows')
                 bounty.close_board(device)
@@ -128,21 +137,27 @@ def fill(device, *, capacity=25, report=None, prepared=False):
                 return 'accepted'
             return None
         if entries and not eligible:
-            result=refresh_excluded()
-            if result:return result
-            continue
+            if confirmed_exclusions(device,frame,entries,eligible,report):
+                result=refresh_excluded(confirmed=True)
+                if result:return result
+                continue
+            # 无法逐行确认哪些行是纯捕捉：按用户规则「除捕捉外都接」，不收手，
+            # 直接把可见行全部交给 accept 去试——accept 自己会排除捕捉、已满的行。
+            if report: report('exclusions_unconfirmed_try_all',visible_rows=len(entries),accepted_this_fill=accepted)
+            eligible=entries
         if not entries:
             if report: report('board_exhausted',reason='no_visible_rows',accepted_this_fill=accepted)
             bounty.close_board(device)
             return 'accepted' if accepted else 'empty'
 
-        before=None
+        before=None; before_rows=None
         def snapshot(q):
-            nonlocal before
+            nonlocal before, before_rows
             f=device.screen()
             if not bounty.board_open(f): raise UncertainReceipt('取基准时赏金榜不可见')
             before=list_edges(f)
-            if report: report('accept_baseline',name=q.get('name'),box=list(bounty.BOARD_LIST))
+            before_rows=_row_count(f)
+            if report: report('accept_baseline',name=q.get('name'),box=list(bounty.BOARD_LIST),rows=before_rows)
         try:
             quest=bounty.accept(device,frame,before_accept=snapshot,candidate_rows=eligible)
         except bounty.NoCandidate as exc:
@@ -151,17 +166,26 @@ def fill(device, *, capacity=25, report=None, prepared=False):
             if result:return result
             continue
         if before is None: raise UncertainReceipt('缺少点击前榜单基准')
-        prev=None
+        # 用户规则：接取后榜单任务行数没减少 = 游戏拒绝（接满了）；减少了 = 接到了。
+        # 这条比像素边缘差更直观，也不再会被「榜单轻微刷新但没接到」骗过去。
+        stable=None; stable_edges=None; prev=None
         for i in range(8):
             f=device.screen()
             if not bounty.board_open(f): prev=None;continue
             now=list_edges(f)
             if prev is not None and edge_delta(prev,now)<.025:
-                score=edge_delta(before,now);changed=score>.075
-                if report:report('accept_receipt',name=quest.get('name'),method='board_list_edges',difference=score,confirmed=changed)
-                break
+                stable=f; stable_edges=now; break
             prev=now
         else: raise UncertainReceipt('赏金榜未稳定，无有效比较帧')
+        after_rows=_row_count(stable) if stable is not None else None
+        if before_rows is not None and after_rows is not None:
+            changed = after_rows < before_rows
+            method='board_rows'
+        else:
+            changed = edge_delta(before,stable_edges)>.075 if stable_edges is not None else False
+            method='board_list_edges'
+        if report: report('accept_receipt',name=quest.get('name'),method=method,
+                          before=before_rows,after=after_rows,confirmed=bool(changed))
         if not changed:
             bounty.close_board(device);return 'full'
         accepted+=1

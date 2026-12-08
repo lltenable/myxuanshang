@@ -1213,18 +1213,22 @@ def accept(device, frame, excluded=(), before_accept=None, max_rows=None, requir
         from snow_drops import parse as parse_objectives
         req=[t for _,t in ocr.read_lines(frame,DETAIL_REQ)]
         objectives=parse_objectives(req)
-        if d_captures or any(w in ''.join(req) for w in ('捕捉','捕获','捕抓','捉拿')):continue
-        if any('收集' in t for t in req):
-            if not objectives or not any(v=='收集' for v,_,_,_ in objectives):continue
-            selected=''.join(t for _,t in ocr.read_lines(frame,DETAIL_HEAD))
-            row_name=ocr.line_for(ocr.read_lines(frame,BOARD_LIST),title[0],title[1]) or ''
-            import re
-            clean=lambda s: re.sub('[^一-龥]','',s)
-            if not clean(row_name) or clean(selected).removeprefix('悬赏')!=clean(row_name):continue
-            if sum(v!='收集' for v,_,_,_ in objectives)!=d_kills:continue
-            monsters=[n for _,n,_,_ in objectives];scenes,unknown=scene_of(monsters)
-        elif d_kills < 1 or (kills and d_kills != kills):
+        # 用户规则：除「捕捉」类外全部接取（击败 / 击杀 / 消灭 / 收集都接）。
+        req_text = ''.join(req)
+        if d_captures or any(w in req_text for w in ('捕捉','捕获','捕抓','捉拿')):continue
+        import re as _re
+        _clean=lambda s:_re.sub('[^一-龥]','',s)
+        selected=''.join(t for _,t in ocr.read_lines(frame,DETAIL_HEAD))
+        row_name=ocr.line_for(ocr.read_lines(frame,BOARD_LIST),title[0],title[1]) or ''
+        if _clean(row_name) and _clean(selected).removeprefix('悬赏') != _clean(row_name):
             continue
+        if objectives:
+            monsters=[n for _,n,_,_ in objectives];scenes,unknown=scene_of(monsters)
+            kills=sum(1 for v,_,_,_ in objectives if v!='收集')
+            if kills and kills != d_kills:
+                continue          # 详情击杀数与目标不一致说明读串了
+        elif d_kills < 1 or (kills and d_kills != kills):
+            continue               # 连目标都解析不出：退回旧的击杀核对
         kills = d_kills
         if not frame.green(ACCEPT_GREEN):
             continue

@@ -431,7 +431,7 @@ def live_verify(index, root, seconds, resume_board=False, resume_field=False, ba
             if not bounty.board_open(f): raise RuntimeError('恢复要求当前已在赏金榜')
             event('resume_existing_quests',count_prior_attempt=False); bounty.close_board(raw)
         else:
-            event('startup_board'); initial=run.gate.fill(tracker_board.fill,raw,capacity=DRAIN_AT,report=event); event('startup_board_result',result=initial)
+            event('startup_board'); initial=run.gate.fill(tracker_board.fill,raw,capacity=MAX_ACTIVE,report=event); event('startup_board_result',result=initial)
         last=None; idle=0; draining=False
         while count<DRAIN_AT*batches:
             f=raw.screen()
@@ -447,7 +447,7 @@ def live_verify(index, root, seconds, resume_board=False, resume_field=False, ba
                     runlog.step('接单', '右栏任务栏已满，跳过接单继续打怪', 'state')
                     run.gate.phase = 'scan'
                     continue
-                result=run.gate.fill(tracker_board.fill,raw,capacity=DRAIN_AT,report=event)
+                result=run.gate.fill(tracker_board.fill,raw,capacity=MAX_ACTIVE,report=event)
                 if result == 'empty':
                     # 榜单没有可接的（或已达上限）：已接的任务还在，先去打，别停机。
                     runlog.step('接单', '榜单没有可接任务，继续打手上已有的', 'wait')
@@ -472,12 +472,12 @@ def live_verify(index, root, seconds, resume_board=False, resume_field=False, ba
                 event('delivery_confirmed',name=ready['name'],npc=ready['npc'],count=count,image=evidence('delivered'));run.last_scene=None
                 if count%DRAIN_AT==0:
                     event('post_delivery_board');last_accept=None
-                    result=run.gate.fill(tracker_board.fill,raw,capacity=DRAIN_AT,report=event,prepared=True)
+                    result=run.gate.fill(tracker_board.fill,raw,capacity=MAX_ACTIVE,report=event,prepared=True)
                     if result!='accepted' or not last_accept:raise RuntimeError(f'本批续接未确认: {result}')
                     draining=False
                     accepted+=1;event('batch_complete',delivered=DRAIN_AT,accepted_name=last_accept,image=evidence('accepted'))
                     if batch<batches:
-                        batch+=1;event('batch_start');run.gate.fill(tracker_board.fill,raw,capacity=DRAIN_AT,report=event,prepared=True)
+                        batch+=1;event('batch_start');run.gate.fill(tracker_board.fill,raw,capacity=MAX_ACTIVE,report=event,prepared=True)
                 continue
             if not rows:
                 # 整帧读空（加载/遮挡/残影）不算「本图没活」，等下一帧。
