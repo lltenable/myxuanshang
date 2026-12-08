@@ -48,11 +48,21 @@ cd C:\Users\Administrator\Desktop\自动悬赏
 
 ## 文档
 
-- `交接文档-20261208.md`（**最新**，03:20）
+- **`项目总结-20261208.md`（最新，先读这个）** —— 当前状态、判据、识别方案、故障清单、待办
+- `交接文档-20261208.md`（03:20，历史细节）
 - `交接文档.md`（12-07 15:35，含硬性要求与已踩坑清单）
 - `停工交接-20261207.md`（21:50，验收边界）
 - `总结文档.md`（12-07 08:01，实测统计）
 - `跨语言迁移.md`（移植接口说明）
+- `archive/README.md`（归档的一次性脚本说明）
 
-注意：`bounty.py` 在 12-08 07:31 的改动（`wait_chat_visible_recover`、掉线识别与自动退出）
-已补记在 `交接文档-20261208.md` 第十一节。
+## 分段验证
+
+三段（接取/战斗/交付）各自有独立脚本，先分别跑通再组合：
+
+```bat
+.venv\Scripts\python.exe diag_accept_only.py 1        :: 接取
+.venv\Scripts\python.exe diag_battle_only.py yufeng 60 :: 战斗
+.venv\Scripts\python.exe diag_delivery_only.py         :: 交付
+.venv\Scripts\python.exe diag_scene_jump.py 6          :: 跳转（会真传送）
+```
