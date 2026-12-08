@@ -208,10 +208,10 @@ CHAT_MESSAGES = [
     ''.join(CHAT_LINKS[k] for k in ('npc_jingling', 'npc_zahuo', 'npc_jiudian')),
     ''.join(CHAT_LINKS[k] for k in ('npc_shoushi',)),
 ]
-# 已登记、但还没有文字模板和实测点击坐标的交付 NPC（首饰店老板 519 / 仙朵拉城）。
-# 这些 key 参与「发链接」与「传送」，但**不参与** chat_ready 的链接齐全校验，
-# 也不会被 chat_spot 拿去点未知坐标。实机裁好模板、测好坐标后从集合里删掉即可。
-CHAT_LINK_UNREADY = frozenset({'npc_shoushi'})
+# 已登记、但还没有文字模板和实测点击坐标的交付 NPC。
+# 首饰店老板（519 / 仙朵拉城）已于 2026-12-08 实机校准（模板 link_npc_shoushi + 坐标 484,769），
+# 所以这里是空的；以后加新 NPC 时，先把 key 放进来避免 chat_ready 死循环，校准后再移除。
+CHAT_LINK_UNREADY = frozenset()
 # 链接 key -> templates/word 下的文字模板名
 CHAT_LINK_TEMPLATES = {
     'dongxuan': 'link_dongxuan',
@@ -226,6 +226,7 @@ CHAT_LINK_TEMPLATES = {
     'npc_jingling': 'link_npc_jingling',
     'npc_zahuo': 'link_npc_zahuo',
     'npc_jiudian': 'link_npc_jiudian',
+    'npc_shoushi': 'link_npc_shoushi',
 }
 # 点击次数：[@MA|...] 地图链接点一次就够，传送和寻路一步到位；
 # [@N|...] NPC 链接要点两次——第一次只把人送到 NPC 所在城市，第二次才寻路过去。
@@ -254,6 +255,8 @@ CHAT_LINK_SPOTS = {
     'npc_jingling': (269, 779),
     'npc_zahuo': (386, 779),
     'npc_jiudian': (494, 779),
+    # 实机实测（2026-12-08，5 条消息版式）：模板命中框 (425,758,118x23)，中心 (484,769)
+    'npc_shoushi': (484, 769),
 }
 
 # 相对阈值的统一口径
@@ -810,7 +813,8 @@ def chat_send(device, text, expect=(), attempts=4):
         device.tap((hit.x + hit.w // 2, hit.y + hit.h // 2))
         time.sleep(1.5)
         frame = device.screen()
-        if not expect or all(chat_link_hit(frame, key) is not None for key in expect):
+        if not expect or all(chat_link_hit(frame, key) is not None
+                             for key in expect if key not in CHAT_LINK_UNREADY):
             return frame
     raise RuntimeError(f'发送后未在聊天记录里确认链接：{expect}')
 
