@@ -22,6 +22,13 @@ MAX_ACTIVE = 5
 # 攒够这么多单可以交付才回城提交（用户要求：完成 ≥3 单就去提交）
 DRAIN_AT = 3
 
+# 轮询与转场判据（用户实测：野外 8~10 秒一次遭遇战，战斗持续 5~7 秒）
+POLL_SECONDS = 3.0       # 每 3 秒扫一次追踪栏
+SCENE_HOLD = 3           # 当前场景连续 3 帧都没有未完成目标才允许转场（约 9 秒）
+EMPTY_HOLD = 2           # 候选为空连续 2 帧才判定「没活可干」
+TRAVEL_COOLDOWN = 45.0   # 两次转场最小间隔，防止追踪栏抖动来回传送
+UNKNOWN_GIVEUP = 10      # 某目标连续 10 帧读不出（约 30 秒）才不再算它有活
+
 FRIENDLY = ('start','startup_board','startup_board_result','accept_baseline','accept_receipt',
             'board_row','board_exhausted','detail_exclusion','refresh_unconfirmed',
             'delivery_start','delivery_confirmed','batch_complete','batch_start',
@@ -62,33 +69,28 @@ class BountyDevice(DeliveryUI):
         if scene not in self.core.CHAT_LINKS: raise RuntimeError(f"未知场景 key: {scene}")
         self.core.chat_teleport(self.device, scene)
 
-    def wait_field(self, scene: str, timeout: float = 20.0):
-        """确认已经落到目标野外场景。
+    def wait_field(self, scene: str, timeout: float = 30.0):
+        """必须用一个**非战斗帧**读出 HUD 场景名，才算真的落到目标场景。
 
-        野外会持续自动战斗，战斗帧整个 HUD 都被战斗界面盖住，读不到地图名；
-        所以「连续战斗」本身就当落地证据（遭遇战只可能发生在落地之后）。
-        读不出来也不再抛错：返回 False 由调用方清掉 last_scene 重试，
-        不再让一次读不到场景名把整轮验收打断。
+        战斗只作弱证据：遭遇战只可能发生在落地之后，但战斗界面会盖住 HUD、读不到
+        地图名，所以战斗中只延长期限、不判成功（用户实测战斗 5~7 秒、间隔 8~10 秒，
+        30 秒足够跨过一次战斗并等到空档读 HUD）。
+        读不出来也不抛错：返回 False 由调用方重试，不打断整轮。
         """
         deadline = time.monotonic() + timeout
-        battle = 0.0
         while time.monotonic() < deadline:
             f = self.screen()
-            if self.core.in_battle(f):
-                battle += 0.4
-                if battle >= 2.0:
-                    runlog.step('转场', f'已进入战斗，判定已在 {scene} 落地', 'state')
-                    return True
-            else:
-                battle = 0.0
-                seen = self.read_scene(f)
-                if seen == scene:
-                    runlog.step('转场', f'HUD 确认 {scene}', 'state')
-                    return True
-                if seen is not None:
-                    runlog.step('转场', f'实际在 {seen}，不是目标 {scene}', 'wait')
-                    return False
-            time.sleep(.4)
+            if in_battle(f):
+                time.sleep(1.5)
+                continue
+            seen = self.read_scene(f)
+            if seen == scene:
+                runlog.step('转场', f'HUD 确认 {scene}', 'state')
+                return True
+            if seen is not None:
+                runlog.step('转场', f'实际在 {seen}，不是目标 {scene}', 'wait')
+                return False
+            time.sleep(1.0)
         runlog.step('转场', f'{timeout}s 内未读出场景 {scene}，按未确认处理', 'fail')
         return False
 
@@ -113,11 +115,63 @@ def field_target(rows,current):
                 hunts.append(dict(row,scene=scene,monster=obj.get('monster')))
     return next((r for r in hunts if r['scene']==current),hunts[0] if hunts else None)
 
+
+def in_battle(frame):
+    """战斗帧判定，读不出就当不在战斗。
+
+    战斗界面会把追踪栏和 HUD 整块盖住，此时任何「完成 / 没活」的判断都不可信；
+    用户规则：**战斗中不判断完成、不转场**。
+    """
+    try:
+        return bool(bounty.in_battle(frame))
+    except Exception:
+        return False
+
+
+def objective_alive(obj, memory, unknown_streak):
+    """该目标在它所属的场景里是否还有活。
+
+    以 x/y 数字为准；数字读不到时用上一次读到的进度兜底——战斗或遮挡时追踪栏整行失真，
+    一次读空（unknown）绝不能当成「已经打完」，否则就会提前转场。
+    """
+    status = obj.get("status")
+    progress = obj.get("progress") or {}
+    cur, total = progress.get("current"), progress.get("total")
+    if status == "done":
+        return False
+    if cur is not None and total:
+        return cur < total
+    if status == "pending":
+        return True
+    return unknown_streak < UNKNOWN_GIVEUP
+
+
+def scene_candidates(rows, memory, streaks):
+    """本轮还有活可打的场景列表（按首次出现顺序）。"""
+    out = []
+    for row in rows:
+        name = row.get("name")
+        for obj in row.get("objectives") or []:
+            if not isinstance(obj, dict):
+                continue
+            monster = obj.get("monster")
+            scene = obj.get("scene") or bounty.MONSTER_SCENE.get(monster)
+            if not scene:
+                continue
+            if objective_alive(obj, memory, streaks.get((name, monster), 0)) and scene not in out:
+                out.append(scene)
+    return out
+
 class TrackerRun:
     def __init__(self, state_path: str | Path, *, target: int = 50, max_active: int = MAX_ACTIVE):
         self.path, self.target, self.max_active = Path(state_path), target, max_active
         self.gate=ScanGate()
         self.last_scene: str | None = None
+        self.progress_memory: dict[tuple, tuple] = {}
+        self.unknown_streak: dict[tuple, int] = {}
+        self.leave_streak = 0
+        self.empty_streak = 0
+        self.travel_at = 0.0
         self.data = self._load()
 
     def _load(self):
@@ -135,8 +189,28 @@ class TrackerRun:
             Path(name).replace(self.path)
         finally: Path(name).unlink(missing_ok=True)
 
-    def scan(self, device):
-        return [dict(row) for row in (self.gate.read(device.screen,tracker_reader.scan) or [])]
+    def scan(self, device=None, frame=None):
+        capture = (lambda: frame) if frame is not None else device.screen
+        return [dict(row) for row in (self.gate.read(capture,tracker_reader.scan) or [])]
+
+    def observe(self, rows):
+        """记住每个目标最后一次读到的东西，供「数字读不到」时兜底。"""
+        seen = set()
+        for row in rows:
+            name = row.get("name")
+            for obj in row.get("objectives") or []:
+                if not isinstance(obj, dict): continue
+                key = (name, obj.get("monster")); seen.add(key)
+                progress = obj.get("progress") or {}
+                if progress.get("current") is not None and progress.get("total"):
+                    self.progress_memory[key] = (progress["current"], progress["total"])
+                    self.unknown_streak[key] = 0
+                elif obj.get("status") == "unknown":
+                    self.unknown_streak[key] = self.unknown_streak.get(key, 0) + 1
+                else:
+                    self.unknown_streak[key] = 0
+        for key in [k for k in self.unknown_streak if k not in seen]:
+            del self.unknown_streak[key]
 
     def _reconcile_pending(self, device):
         """上次运行留下的 pending：只看 NPC 面板有没有黄色交付标识，没有就直接记完。"""
@@ -175,13 +249,22 @@ class TrackerRun:
             device.leave_if_no_submit(panel)
             existing=device.current_delivery_entries(panel)
             if existing:
-                self._deliver(device,existing[0]);return dict(scanned=len(existing),ready=len(existing),delivered=1,active=len(existing)-1)
+                self._deliver(device,existing[0])
+                self.leave_streak = self.empty_streak = 0
+                return dict(scanned=len(existing),ready=len(existing),delivered=1,active=len(existing)-1,battle=False,holding=False)
         if replenish or self.gate.phase!="scan":
             # 每次启动及每次确认交付后的补单都无条件经过榜单，不读取右栏容量来跳过。
             result=self.gate.fill(device.fill,capacity=self.max_active)
             if result not in ("accepted","empty","full"):
                 raise tracker_board.UncertainReceipt(f"接榜回执不明确: {result!r}")
-        rows=self.scan(device)
+        frame=device.screen()
+        if in_battle(frame):
+            # 用户规则：战斗中不判断完成、不转场。战斗界面盖住追踪栏，这时的行数据全不可信。
+            return dict(scanned=0,ready=0,delivered=0,active=0,battle=True,holding=True)
+        rows=self.scan(frame=frame)
+        if not rows:
+            # 追踪栏整帧读空（加载界面、面板遮挡、残影）：既不算「本图没活」，也不动任何计数。
+            return dict(scanned=0,ready=0,delivered=0,active=0,battle=False,holding=True)
         active={}
         occurrence={}
         for row in rows:
@@ -191,19 +274,38 @@ class TrackerRun:
             occurrence[pair]=occurrence.get(pair,0)+1
             row["_occurrence"]=occurrence[pair]
             active[_identity(row,occurrence[pair])]=row
+        self.observe(rows)
         current=getattr(device,"current_scene",lambda:None)() or self.last_scene
-        target=field_target(active.values(),current)
         ready=[row for row in active.values() if delivery_ready(row)]
         delivered=0
+        holding=False
         if ready:
             # 每次只提交一项；批次后重新走榜单回执并从新画面重扫，
             # 这使后续同名任务按当前 NPC 列表重新配对。
             self._deliver(device,ready[0]); delivered=1; self.last_scene=None
-        elif target:
-            scene=target['scene']
-            if current!=scene:device.travel(scene);device.wait_field(scene)
-            self.last_scene=scene
-        return {"scanned":len(rows),"ready":len(ready),"delivered":delivered,"active":len(active)-delivered}
+            self.leave_streak = self.empty_streak = 0
+        else:
+            candidates=scene_candidates(active.values(), self.progress_memory, self.unknown_streak)
+            if not candidates:
+                self.empty_streak += 1
+                if self.empty_streak >= EMPTY_HOLD: self.last_scene = None
+                holding=True
+            elif current in candidates:
+                self.leave_streak = 0; self.empty_streak = 0
+                self.last_scene = current
+            else:
+                # 本图看着「没活了」：连续 SCENE_HOLD 帧都是这样才走，挡住单帧 OCR 抖动。
+                self.leave_streak += 1
+                if self.leave_streak < SCENE_HOLD:
+                    holding=True
+                elif time.monotonic() - self.travel_at < TRAVEL_COOLDOWN:
+                    holding=True   # 刚转过场，冷却期内不再来回传
+                else:
+                    scene=candidates[0]
+                    device.travel(scene); device.wait_field(scene)
+                    self.travel_at=time.monotonic(); self.last_scene=scene
+                    self.leave_streak = self.empty_streak = 0
+        return {"scanned":len(rows),"ready":len(ready),"delivered":delivered,"active":len(active)-delivered,"battle":False,"holding":holding}
 
     def run(self,device,*,max_steps=None):
         totals={"scanned":0,"ready":0,"delivered":0,"active":0}
@@ -214,7 +316,7 @@ class TrackerRun:
             for k in ("scanned","ready","delivered"): totals[k]+=result[k]
             totals["active"]=result["active"]
             if result["delivered"]: replenish=True
-            elif max_steps is None: time.sleep(1.0)
+            elif max_steps is None: time.sleep(POLL_SECONDS)
         return totals
 
 def live_verify(index, root, seconds, resume_board=False, resume_field=False, batches=1):
@@ -273,7 +375,7 @@ def live_verify(index, root, seconds, resume_board=False, resume_field=False, ba
         last=None; idle=0; draining=False
         while count<DRAIN_AT*batches:
             f=raw.screen()
-            if bounty.in_battle(f): time.sleep(1); continue
+            if in_battle(f): time.sleep(POLL_SECONDS); continue
             if dev.leave_if_no_submit(f):event('left_npc');continue
             try:
                 existing=dev.current_delivery_entries(f)
@@ -317,20 +419,35 @@ def live_verify(index, root, seconds, resume_board=False, resume_field=False, ba
                     if batch<batches:
                         batch+=1;event('batch_start');run.gate.fill(tracker_board.fill,raw,capacity=DRAIN_AT,report=event,prepared=True)
                 continue
+            if not rows:
+                # 整帧读空（加载/遮挡/残影）不算「本图没活」，等下一帧。
+                time.sleep(POLL_SECONDS); continue
             current=dev.read_scene(f) or run.last_scene
-            target=field_target(rows,current)
-            if target:
-                key=target['scene']
-                if current!=key:
-                    event('travel',scene=key);dev.travel(key);dev.wait_field(key)
-                run.last_scene=key
-            if not target:
+            run.observe(rows)
+            candidates=scene_candidates(rows, run.progress_memory, run.unknown_streak)
+            if candidates and current in candidates:
+                run.leave_streak=run.empty_streak=0; run.last_scene=current
+            elif candidates:
+                # 本图看起来没活了：连续 SCENE_HOLD 帧都是这样才真的转场，挡住单帧 OCR 抖动。
+                run.leave_streak+=1
+                if run.leave_streak>=SCENE_HOLD and time.monotonic()-run.travel_at>=TRAVEL_COOLDOWN:
+                    key=candidates[0]
+                    if current!=key:
+                        event('travel',scene=key);dev.travel(key);dev.wait_field(key)
+                        run.travel_at=time.monotonic()
+                    run.last_scene=key; run.leave_streak=run.empty_streak=0
+                else:
+                    runlog.step('转场', f'本图可能已清空，等确认（{run.leave_streak}/{SCENE_HOLD}）', 'wait')
+            else:
+                run.empty_streak+=1
+                if run.empty_streak>=EMPTY_HOLD: run.last_scene=None
+            if not candidates:
                 idle+=1
                 # 战斗期间追踪栏被战斗界面整块盖住，读到 0 行是正常现象；
                 # 用户要求轮询不设超时，所以这里只记录，不停机。
-                runlog.step('空转',f'第 {idle} 次没有可执行目标（追踪栏 {len(rows)} 行，战斗={bounty.in_battle(f)}）','wait')
+                runlog.step('空转',f'第 {idle} 次没有可执行目标（追踪栏 {len(rows)} 行，战斗={in_battle(f)}）','wait')
                 if idle in (3,10,30,60):event('rescan_after_battle',misses=idle)
-            time.sleep(1)
+            time.sleep(POLL_SECONDS)
         event('success',delivered=count,completed_batches=accepted);return 0
     except Exception as exc:
         event('stopped',error=str(exc),trace=traceback.format_exc(),delivered=count,accepted_after_four=accepted,image=evidence('stop'));return 1

@@ -58,12 +58,45 @@ class Tests(unittest.TestCase):
   self.assertEqual(receipt["baseline"],2); self.assertEqual(receipt["button"]["point"],[5,34])
 
  def test_same_name_can_be_submitted_again_after_fresh_scan(self):
-  d=Mock(); d.fill.return_value="accepted"; d.prepare_delivery.side_effect=[{"name":"同名","npc":"npc_a","baseline":2,"button":{"point":[1,1]}},{"name":"同名","npc":"npc_a","baseline":1,"button":{"point":[2,2]}}]; d.confirm_delivery.return_value=True
+  d=Mock(); d.fill.return_value="accepted"; d.screen.return_value=FakeFrame(); d.prepare_delivery.side_effect=[{"name":"同名","npc":"npc_a","baseline":2,"button":{"point":[1,1]}},{"name":"同名","npc":"npc_a","baseline":1,"button":{"point":[2,2]}}]; d.confirm_delivery.return_value=True
   r=tr.TrackerRun(Path(self.tmp.name)/"s.json"); row={"name":"同名","npc":"npc_a","scene":None,"ready":True,"objectives":[],"objectives_complete":True}
   with self.scan([row,row]): first=r.step(d)
   self.assertEqual(first["delivered"],1)
   with self.scan([row]): second=r.step(d)
   self.assertEqual(second["delivered"],1); self.assertEqual([x["name"] for x in r.data["delivered"]],["同名","同名"])
+
+ def _scene_rows(self, objs, name="甲"):
+  return [{"name":name,"npc":None,"objectives_complete":False,
+           "objectives":[dict(monster=m,scene=s,status=v,progress=p) for m,s,v,p in objs]}]
+
+ def test_single_frame_unknown_does_not_switch_scene(self):
+  # 实测 20261207-220841 22:12:32：九里弹蜂 12/15 被读成 unknown，
+  # 旧逻辑当帧就判「本图没活」传送去冰石雪原。现在必须靠历史进度兜住。
+  seq=[self._scene_rows([("九里弹蜂","yufeng","pending",{"current":12,"total":15}),("冒险雪鼠","bingshi","pending",{"current":0,"total":15})]),
+       self._scene_rows([("九里弹蜂","yufeng","unknown",None),("冒险雪鼠","bingshi","pending",{"current":0,"total":15})]),
+       self._scene_rows([("九里弹蜂","yufeng","pending",{"current":12,"total":15}),("冒险雪鼠","bingshi","pending",{"current":0,"total":15})])]
+  d=Mock(); d.fill.return_value="accepted"; d.screen.return_value=FakeFrame(); d.current_scene.return_value="yufeng"
+  r=tr.TrackerRun(Path(self.tmp.name)/"s.json")
+  for rows in seq:
+   with self.scan(rows): r.step(d)
+   d.travel.assert_not_called()
+
+ def test_scene_switch_only_after_hold_frames(self):
+  done=self._scene_rows([("九里弹蜂","yufeng","done",None),("冒险雪鼠","bingshi","pending",{"current":0,"total":15})])
+  d=Mock(); d.fill.return_value="accepted"; d.screen.return_value=FakeFrame(); d.current_scene.return_value="yufeng"
+  r=tr.TrackerRun(Path(self.tmp.name)/"s.json")
+  for _ in range(tr.SCENE_HOLD-1):
+   with self.scan(done): r.step(d)
+   d.travel.assert_not_called()
+  with self.scan(done): r.step(d)
+  d.travel.assert_called_once_with("bingshi")
+
+ def test_battle_frame_never_decides_or_travels(self):
+  d=Mock(); d.fill.return_value="accepted"; d.screen.return_value=FakeFrame(); d.current_scene.return_value="yufeng"
+  r=tr.TrackerRun(Path(self.tmp.name)/"s.json")
+  with patch.object(tr,"in_battle",return_value=True), self.scan(self._scene_rows([("九里弹蜂","yufeng","done",None)])):
+   out=r.step(d)
+  self.assertTrue(out["battle"]); self.assertEqual(out["delivered"],0); d.travel.assert_not_called()
 
  def test_npc_list_confirmation_needs_exact_one_item_decrease_and_nonempty_list(self):
   p1=SimpleNamespace(x=1,y=10,w=8,h=8); p2=SimpleNamespace(x=1,y=30,w=8,h=8)
