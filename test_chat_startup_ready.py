@@ -21,13 +21,13 @@ class StartupChatTests(unittest.TestCase):
                 d.tap.assert_not_called()
 
     def test_missing_chat_stops_before_settings(self):
-        with patch.object(b, 'leave_battle'), patch.object(b, 'close_board'), patch.object(b, 'wait', side_effect=RuntimeError('chat hidden')), patch.object(b, 'set_chat_channels') as settings:
+        with patch.object(b, 'leave_battle'), patch.object(b, 'close_board'), patch.object(b, 'wait_chat_visible_recover', side_effect=RuntimeError('chat hidden')), patch.object(b, 'set_chat_channels') as settings:
             with self.assertRaisesRegex(RuntimeError, 'chat hidden'):
                 b.chat_ready(Mock())
             settings.assert_not_called()
 
     def test_gear_is_resolved_on_current_frame(self):
-        d = Mock(); frame = d.screen.return_value
+        d = Mock(); d.cmd.return_value = b''; frame = d.screen.return_value
         with patch.object(b, 'chat_open', return_value=False), patch.object(b, 'chat_gear_point', return_value=None) as gear:
             with self.assertRaises(RuntimeError):
                 b.open_chat_settings(d)

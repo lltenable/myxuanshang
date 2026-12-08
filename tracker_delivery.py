@@ -174,7 +174,12 @@ class DeliveryUI:
             entries = [e for e in self.open_entries(frame) if "进行中" not in (e["name"] or "")]
             if not entries:
                 raise RuntimeError(f"NPC 列表里没有可交付项（全是进行中或无 pill）: {name}")
-            best = max(entries, key=lambda e: self._name_score(name, e["name"]))
+            same = [e for e in entries if e["name"] == name]
+            if 0 < occurrence <= len(same):
+                # 同名任务按右栏扫描顺序与 NPC 列表一一配对，不能都点第一行。
+                best = same[occurrence - 1]
+            else:
+                best = max(entries, key=lambda e: self._name_score(name, e["name"]))
             button = best["button"]
             matched = [e["button"] for e in entries]
             runlog_note = f"选择交付项: {best['name']}（追踪栏 {name}，匹配 {self._name_score(name, best['name']):.2f}）"

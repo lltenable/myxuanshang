@@ -28,13 +28,19 @@ class Tests(unittest.TestCase):
   with self.scan(rows): out=r.step(d,replenish=True)
   d.fill.assert_called_once_with(capacity=tr.MAX_ACTIVE); d.submit_delivery.assert_called_once(); self.assertEqual(out["delivered"],1)
 
- def test_empty_tracker_never_confirms_or_reconciles_pending(self):
+ def test_empty_tracker_keeps_pending_unless_panel_cleared(self):
   state=Path(self.tmp.name)/"s.json"; pending={"name":"孤单","npc":"npc_a","receipt":{"name":"孤单","npc":"npc_a","baseline":1}}
   state.write_text(json.dumps({"delivered":[],"pending_delivery":pending}),encoding="utf-8")
-  r=tr.TrackerRun(state); d=Mock(); d.reconcile_delivery.return_value=False
-  with self.scan([]):
-   with self.assertRaisesRegex(RuntimeError,"保留 pending 并停止"): r.step(d,replenish=True)
-  self.assertEqual(r.data["delivered"],[]); self.assertIsNotNone(r.data["pending_delivery"]); d.fill.assert_not_called()
+  r=tr.TrackerRun(state); d=Mock(); d.delivery_cleared.return_value=False; d.fill.return_value="empty"; d.screen.return_value=FakeFrame()
+  with self.scan([]): r.step(d,replenish=True)
+  self.assertEqual(r.data["delivered"],[]); self.assertIsNotNone(r.data["pending_delivery"])
+
+ def test_pending_confirmed_only_when_panel_has_no_pill_left(self):
+  state=Path(self.tmp.name)/"s.json"; pending={"name":"孤单","npc":"npc_a","receipt":{"name":"孤单","npc":"npc_a","baseline":1}}
+  state.write_text(json.dumps({"delivered":[],"pending_delivery":pending}),encoding="utf-8")
+  r=tr.TrackerRun(state); d=Mock(); d.delivery_cleared.return_value=True; d.fill.return_value="empty"; d.screen.return_value=FakeFrame()
+  with self.scan([]): r.step(d,replenish=True)
+  self.assertEqual([x["name"] for x in r.data["delivered"]],["孤单"]); self.assertIsNone(r.data["pending_delivery"])
 
  def test_pending_reconciles_only_positive_npc_confirmation_then_refills(self):
   state=Path(self.tmp.name)/"s.json"; pending={"name":"同名","npc":"npc_a","receipt":{"name":"同名","npc":"npc_a","baseline":2}}
@@ -47,7 +53,7 @@ class Tests(unittest.TestCase):
   first=SimpleNamespace(x=1,y=10,w=8,h=8); second=SimpleNamespace(x=1,y=30,w=8,h=8)
   core=SimpleNamespace(CHAT_LINKS={"npc_a":"x"},close_board=Mock(),chat_teleport=Mock(),wait=Mock(return_value=FakeFrame()),dialog_list_rows=Mock(return_value=[1,2]),dialog_detail_open=Mock(return_value=False),DLG_LIST_BOX=(0,0,10,40),DLG_DETAIL_TITLE=(0,0,10,10),deliver_pills=Mock(return_value=[first,second]))
   adapter=tr.BountyDevice(device=Mock(),core=core)
-  with patch.dict(tr.tracker_reader.NPC_BY_NAME,{"测试官":"npc_a"}),patch.object(tr.ocr,"read_lines",side_effect=[[(1,"测试官")],[(10,"同名")],[(30,"同名")],[]]):
+  with patch.dict(tr.tracker_reader.NPC_BY_NAME,{"测试官":"npc_a"}),patch.object(tr.ocr,"read_lines",side_effect=[[(1,"测试官")],[(10,"同名")],[(30,"同名")],[(1,"测试官")],[(10,"同名")],[(30,"同名")],[(1,"2个任务")]]):
    receipt=adapter.prepare_delivery({"name":"同名","npc":"npc_a","_occurrence":2})
   self.assertEqual(receipt["baseline"],2); self.assertEqual(receipt["button"]["point"],[5,34])
 
