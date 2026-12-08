@@ -861,39 +861,6 @@ def chat_link_hit(frame, key, thr=0.72):
         return None
 
 
-def chat_measure(device):
-    """实测每个链接的点击点，返回 {key: (x, y)}。
-
-    链接模板是按「清空 + 按固定顺序发完」之后的版面裁的，
-    所以实测出来的坐标只有在同一套发法下才稳定。
-    """
-    frame = device.screen()
-    spots = {}
-    for key in CHAT_LINKS:
-        hit = chat_link_hit(frame, key)
-        if hit is None:
-            continue
-        spots[key] = (hit.x + hit.w // 2, hit.y + hit.h // 2)
-    return spots
-
-
-def chat_links_intact(frame):
-    """10 个传送链接是否都还在 CHAT_LINK_SPOTS 的固定坐标上。
-
-    队伍频道里别人发言会把日志往上顶，固定坐标就指到别的东西上了。
-    传送本身仍然只按坐标点，但点之前先核一遍版面，漂了才重发链接。
-    """
-    for key, spot in CHAT_LINK_SPOTS.items():
-        box = (spot[0] - 90, spot[1] - 14, spot[0] + 90, spot[1] + 14)
-        try:
-            hit = frame.find(CHAT_LINK_TEMPLATES[key], box, thr=0.72)
-        except FileNotFoundError:
-            continue                 # 模板还没裁（刚加进来的新链接），先不核
-        if hit is None:
-            return False
-    return True
-
-
 def chat_spot(frame, key):
     """某个传送链接现在的点击点。
 

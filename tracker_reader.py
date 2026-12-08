@@ -91,9 +91,6 @@ def _npc_in(text):
  ranked=sorted(((SequenceMatcher(None,compact,label).ratio(),key,label) for label,key in NPC_BY_NAME.items()),reverse=True)
  if ranked and ranked[0][0]>=.58 and (len(ranked)==1 or ranked[0][0]-ranked[1][0]>=.08): return ranked[0][1]
  return None
-def _task_record(name,objectives,npc=None,complete=None):
- objs=[dict(monster=o.get("monster"),scene=o.get("scene"),progress=o.get("progress"),status=o["status"]) for o in objectives]; pending=next((o for o in objs if o["status"]=="pending"),None); unknown=any(o["status"]=="unknown" for o in objs); ready=bool(npc and complete is True and not unknown)
- return dict(name=name or (objs[0]["monster"] if objs and objs[0]["monster"] else "未知任务"),npc=npc,monster=pending["monster"] if pending else next((o["monster"] for o in objs if o["monster"]),None),scene=pending["scene"] if pending else None,progress=pending["progress"] if pending else None,status=pending["status"] if pending else "unknown" if unknown or complete is None else "done",ready=ready,objectives=objs,objectives_complete=complete)
 class TrackerReader:
  def __init__(self,ocr_lines=None): self.ocr_lines=ocr_lines or (lambda frame,box: ocr.read_lines_safe(frame,box))
  def scan(self,frame)->list[dict]:
@@ -120,7 +117,6 @@ class TrackerReader:
     zoom="".join(t for _,t in ocr.read_lines(frame,(TRACK[0],max(TRACK[1],row["y0"]-2),TRACK[2],min(TRACK[3],row["y1"]+3)),scale=6)); npc=_npc_in(text) or _npc_in(zoom)
     if npc and task["known"]: task["npc"]=npc
     continue
-   from snow_drops import DROPS
    drop_match=re.fullmatch(r'[·•.。]*(?:收集)?(野猪牙|野猪肉)[（(]?(\d+)/([1-9]\d*)[)）]?',text.replace(' ','').replace('／','/'))
    if drop_match and int(drop_match[2])<=int(drop_match[3]):
     item,cur,total=drop_match.groups();cur,total=int(cur),int(total)

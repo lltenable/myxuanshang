@@ -6,8 +6,6 @@
 """
 import sys
 
-import numpy as np
-
 import bounty
 import ocr
 from vision import Frame, ROOT

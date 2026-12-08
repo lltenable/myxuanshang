@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import patch, ANY
+from unittest.mock import patch
 import tracker_board as tb
 
 class Frame:
@@ -22,7 +22,6 @@ class BoundaryTests(unittest.TestCase):
 
     def exercise_receipt(self, changes, baseline=True, capacity=1):
         from contextlib import ExitStack
-        import numpy as np
         device=FakeDevice(); device.frame=Frame(); device.screen=lambda: device.frame
         def accept(d, frame, before_accept=None, candidate_rows=None):
             self.assertEqual(candidate_rows, [1])

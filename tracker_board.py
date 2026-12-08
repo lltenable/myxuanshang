@@ -9,26 +9,6 @@ LINKS = bounty.CHAT_LINKS
 class UncertainReceipt(RuntimeError):
     """接取后没有新鲜、明确的反馈；停止而不追加点击。"""
 
-FULL_PATTERNS = (
-    re.compile(r"(已达到|达到|接取).{0,12}(上限|满额|最大数量)"),
-    re.compile(r"(上限|满额).{0,12}(已满|已达到|不能再接)"),
-)
-SUCCESS_PATTERNS = (
-    re.compile(r"接取成功"), re.compile(r"成功接取"), re.compile(r"已接取"),
-    re.compile(r"已加入任务"),
-)
-
-def _explicit_full(text):
-    return any(p.search(text) for p in FULL_PATTERNS)
-
-def _fresh_match(patterns, before, after):
-    """只认可本轮反馈新增文本中的命中，避免旧 toast 被反复消费。"""
-    if not after or after == before:
-        return False
-    # 反馈为滚动聊天/系统日志时，裁掉仍然存在的旧内容前缀。
-    fresh = after[len(before):] if before and after.startswith(before) else after
-    return any(p.search(fresh) for p in patterns)
-
 def _read_feedback(frame):
     return " ".join(text for _y, text in ocr.read_lines(frame, (300, 90, 1320, 800)))
 
@@ -81,13 +61,6 @@ def confirmed_exclusions(device,frame,entries,eligible,report=None):
 
 def _norm(text):
     return re.sub(r'[^一-龥]', '', text)
-
-def _titles(frame):
-    if bounty.in_battle(frame) or bounty.board_open(frame) or bounty.map_open(frame) or bounty.dialog_detail_open(frame): return []
-    heads=[r for r in bounty.tracker_rows(frame) if r['kind']=='head']
-    if not heads:return []
-    lines=ocr.read_lines(frame,(0,0,1600,900))
-    return [_norm(t) for r in heads for y,t in lines if r['y0']-4<=y<=r['y0']+4 and _norm(t)]
 
 def list_edges(frame):
     import cv2

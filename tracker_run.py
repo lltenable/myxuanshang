@@ -6,7 +6,6 @@
 from __future__ import annotations
 import argparse
 import json
-import random
 import tempfile
 import time
 from pathlib import Path
@@ -20,16 +19,8 @@ import runlog
 
 MAX_ACTIVE = 5
 
-# 右侧任务栏轮询节奏：野外一场遭遇战大约 5~8 秒，战斗期间整块 HUD 和追踪栏都被战斗界面盖住，
-# 所以战斗只算「等」，不算失败；轮询间隔 5 秒打底，再加 2~3 秒随机抖动避开固定节拍。
-POLL_BASE = 5.0
-POLL_JITTER = (2.0, 3.0)
 # 攒够这么多单可以交付才回城提交（用户要求：完成 ≥3 单就去提交）
 DRAIN_AT = 3
-
-
-def _poll_gap() -> float:
-    return POLL_BASE + random.uniform(*POLL_JITTER)
 
 FRIENDLY = ('start','startup_board','startup_board_result','accept_baseline','accept_receipt',
             'board_row','board_exhausted','detail_exclusion','refresh_unconfirmed',
@@ -231,7 +222,6 @@ def live_verify(index, root, seconds, resume_board=False, resume_field=False, ba
     import sys, traceback, msvcrt, os
     batch=1; last_accept=None
     if batches not in (1,2) or (batches==2 and (resume_board or resume_field)): raise ValueError("双批验收必须从新进程正常启动")
-    from PIL import Image
     if index != 4 or not 15 <= seconds <= 3600:
         raise ValueError('现场验收限 4 号，限时 15 至 3600 秒')
     root = Path(root); root.mkdir(parents=True, exist_ok=True)
