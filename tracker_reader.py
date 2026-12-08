@@ -72,11 +72,14 @@ def _monster_from_text(text):
   if name in clean: return name,scene
  return None,None
 def _identify_monster(frame,box,text):
- # 先用裁剪好的整块模板库认（实机帧实测 0.92~0.99），认不出再退回旧逻辑。
+ # 实机实测（2026-12-08）：模板匹配在这批渲染上漏认严重（10 行只认出 1 个，分数卡在 0.78 边缘），
+ # 而 OCR 每行都能读出正确怪物名。所以改成「OCR 文本优先，模板兜底」。
+ monster,scene=_monster_from_text(text)
+ if monster: return monster,scene
  try:
   import tracker_lib
-  name,scene,score=tracker_lib.identify_box(frame,box)
-  if name: return name,scene
+  name,scene2,score=tracker_lib.identify_box(frame,box)
+  if name: return name,scene2
  except Exception: pass
  hit,_=_match_tracker_monster(frame,box)
  if hit: return hit[1],hit[2]

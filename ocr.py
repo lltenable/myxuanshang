@@ -47,11 +47,15 @@ _rapid_engine = None
 
 
 def _rapid():
-    """RapidOCR（PP-OCR ONNX）单例；不可用时返回 None。"""
+    """RapidOCR（PP-OCR ONNX）单例；不可用时返回 None。
+
+    必须走 ocr_gpu.engine()：它会先把 venv 里 nvidia/*/bin 注册进 DLL 搜索路径，
+    否则 onnxruntime-gpu 找不到 cublasLt64_12.dll，静默回退 CPU（实测 1.2s/帧 → GPU 约 0.3s）。
+    """
     global _rapid_engine
     if _rapid_engine is None:
-        from rapidocr_onnxruntime import RapidOCR
-        _rapid_engine = RapidOCR()
+        import ocr_gpu
+        _rapid_engine = ocr_gpu.engine()
     return _rapid_engine
 
 
