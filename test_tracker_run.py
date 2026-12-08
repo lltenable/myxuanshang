@@ -24,7 +24,9 @@ class Tests(unittest.TestCase):
 
  def test_fill_after_positive_delivery_always_reaches_board(self):
   d=Mock(); d.fill.return_value="accepted"; d.screen.return_value=FakeFrame(); d.prepare_delivery.return_value={"name":"甲","npc":"npc_a","baseline":1,"button":{"point":[1,2]}}; d.confirm_delivery.return_value=True
-  r=tr.TrackerRun(Path(self.tmp.name)/"s.json"); rows=[{"name":"甲","npc":"npc_a","scene":None,"ready":True,"objectives":[],"objectives_complete":True}]
+  r=tr.TrackerRun(Path(self.tmp.name)/"s.json")
+  # 用户规则：完成数 >= DRAIN_AT(3) 才交付，所以这里放 3 个可交付任务
+  rows=[{"name":f"甲{i}","npc":"npc_a","scene":None,"ready":True,"objectives":[],"objectives_complete":True} for i in range(tr.DRAIN_AT)]
   with self.scan(rows): out=r.step(d,replenish=True)
   d.fill.assert_called_once_with(capacity=tr.MAX_ACTIVE); d.submit_delivery.assert_called_once(); self.assertEqual(out["delivered"],1)
 
@@ -60,9 +62,10 @@ class Tests(unittest.TestCase):
  def test_same_name_can_be_submitted_again_after_fresh_scan(self):
   d=Mock(); d.fill.return_value="accepted"; d.screen.return_value=FakeFrame(); d.prepare_delivery.side_effect=[{"name":"同名","npc":"npc_a","baseline":2,"button":{"point":[1,1]}},{"name":"同名","npc":"npc_a","baseline":1,"button":{"point":[2,2]}}]; d.confirm_delivery.return_value=True
   r=tr.TrackerRun(Path(self.tmp.name)/"s.json"); row={"name":"同名","npc":"npc_a","scene":None,"ready":True,"objectives":[],"objectives_complete":True}
-  with self.scan([row,row]): first=r.step(d)
+  # 用户规则：完成数 >= DRAIN_AT(3) 才交付；每次只提交一项。
+  with self.scan([row]*tr.DRAIN_AT): first=r.step(d)
   self.assertEqual(first["delivered"],1)
-  with self.scan([row]): second=r.step(d)
+  with self.scan([row]*tr.DRAIN_AT): second=r.step(d)
   self.assertEqual(second["delivered"],1); self.assertEqual([x["name"] for x in r.data["delivered"]],["同名","同名"])
 
  def _scene_rows(self, objs, name="甲"):

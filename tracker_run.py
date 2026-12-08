@@ -338,11 +338,19 @@ class TrackerRun:
         ready=[row for row in active.values() if delivery_ready(row)]
         delivered=0
         holding=False
-        if ready:
+        # 交付优先级最高（用户规则）：完成数 >= DRAIN_AT 就先交付，**不做任何跳场景判断**。
+        if len(ready)>=DRAIN_AT:
             # 每次只提交一项；批次后重新走榜单回执并从新画面重扫，
             # 这使后续同名任务按当前 NPC 列表重新配对。
-            self._deliver(device,ready[0]); delivered=1; self.last_scene=None
+            try:
+                self._deliver(device,ready[0]); delivered=1
+            except Exception:
+                holding=True           # 交付失败留给下一轮重试，不停机
+            self.last_scene=None
             self.leave_since = None; self.empty_streak = 0
+        elif ready:
+            # 还没攒够：继续打怪，不交付也不跳场景以外的判断。
+            holding=True
         else:
             candidates=scene_candidates(active.values(), self.progress_memory, self.unknown_streak)
             if not candidates:
@@ -473,12 +481,19 @@ def live_verify(index, root, seconds, resume_board=False, resume_field=False, ba
             # An unrelated NPC dialog or pill must never create a new task identity.
             ready=[existing[0]] if existing else [r for r in rows if delivery_ready(r)]
             runlog.step('进度', f'可交付 {len(ready)} 单（攒够 {DRAIN_AT} 单才回城提交）', 'state')
-            # 攒够 DRAIN_AT 单才回城提交；一旦开始排空（draining），剩下的连续交完再补单。
+            # 交付优先级最高（用户规则 2026-12-08）：完成数 >= DRAIN_AT 就进入交付模式，
+            # 每 3 秒尝试点 NPC 链接去交，失败重试，**期间不判断跳场景**。
             if ready and (draining or len(ready)>=DRAIN_AT):
                 draining=True
                 ready=ready[0]
-                event('delivery_start',name=ready['name'],npc=ready['npc']);run._deliver(dev,ready);count+=1
-                event('delivery_confirmed',name=ready['name'],npc=ready['npc'],count=count,image=evidence('delivered'));run.last_scene=None
+                try:
+                    event('delivery_start',name=ready['name'],npc=ready['npc']);run._deliver(dev,ready);count+=1
+                    event('delivery_confirmed',name=ready['name'],npc=ready['npc'],count=count,image=evidence('delivered'));run.last_scene=None
+                except Exception as exc:
+                    # 交付失败（战斗中点击落空、面板没开、超时）不停机：3 秒后重来。
+                    event('delivery_retry',name=ready['name'],npc=ready['npc'],error=str(exc))
+                    runlog.step('交付', f'交付未完成，{int(POLL_SECONDS)}s 后重试: {exc}', 'wait')
+                    time.sleep(POLL_SECONDS); continue
                 if count%DRAIN_AT==0:
                     event('post_delivery_board');last_accept=None
                     result=run.gate.fill(tracker_board.fill,raw,capacity=MAX_ACTIVE,report=event,prepared=True)
