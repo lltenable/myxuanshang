@@ -47,6 +47,17 @@ def _rows(frame):
   y0,y1=spans[0][0],spans[-1][1]; box=(TRACK[0],y0,TRACK[2],y1); red=frame.red_text(box,ratio=.01); yellow=frame.yellow_text(box,ratio=.01); gap=runs[1][0]-runs[0][1] if len(runs)>1 else 0
   rows.append(dict(y0=y0,y1=y1,kind="sub" if gap>=5 or red or yellow else "head",red=red,yellow=yellow))
  return rows
+def _dd_text(frame,box,fallback=""):
+ """ddocr 读这一行的中文（比 Windows OCR 准得多：实测「雪兽和老虎」「还是光舞幻蝶」都能读对）。
+ 只拿它认任务名/怪物名；进度数字仍用 Windows OCR（那边数字更规整）。"""
+ try:
+  import ddocr
+  text=ddocr.read(frame.crop(box))
+ except Exception:
+  return fallback
+ if not text: return fallback
+ text=re.sub(r"[·．。、\s]+","",text).lstrip("oO")
+ return text or fallback
 def _objective_status(text,visual_done=False):
  if visual_done or "完成" in text: return "done",None
  m=PROGRESS.search(text.replace("／","/"))
@@ -96,8 +107,10 @@ class TrackerReader:
  def scan(self,frame)->list[dict]:
   frame=frame if isinstance(frame,Frame) or all(hasattr(frame,n) for n in ("crop","text_lines","glyph_runs","red_text","yellow_text")) else Frame(frame)
   lines=self.ocr_lines(frame,TRACK) or []; rows=_rows(frame); out=[]; task=None
-  def start(text):
-   name=_known(text); mon,scene=_monster_from_text(text)
+  def start(text,fallback=""):
+   # ddocr 认中文更准，但也有形近字错（兽→围）；两套 OCR 互相兜底。
+   name=_known(text) or _known(fallback); mon,scene=_monster_from_text(text)
+   if not mon: mon,scene=_monster_from_text(fallback)
    return {"name":name or mon or text.strip() or None,"known":bool(name or mon),"capture":any(w in text for w in CAPTURE_WORDS),"npc":None,"objs":[],"head_monster":mon,"head_scene":scene}
   def flush():
    nonlocal task
@@ -105,14 +118,15 @@ class TrackerReader:
    objs=task["objs"]; states=[o["status"] for o in objs]; has_pending="pending" in states; has_unknown="unknown" in states
    complete=False if has_pending else None if has_unknown else all(s=="done" for s in states) if states else (True if task["npc"] and task["known"] else None)
    active=next((o for o in objs if o["status"]=="pending"),None)
-   out.append(dict(name=task["name"] or "未知任务",npc=task["npc"],monster=active["monster"] if active else next((o["monster"] for o in objs if o["monster"]),task["head_monster"]),scene=active["scene"] if active else None,progress=active["progress"] if active else None,status="pending" if active else "unknown" if has_unknown or complete is None else "done",ready=bool(task["npc"] and complete is True and not has_pending and not has_unknown),objectives=[dict(o) for o in objs],objectives_complete=complete)); task=None
+   out.append(dict(name=task["name"] or task["head_monster"] or "未知任务",npc=task["npc"],monster=active["monster"] if active else next((o["monster"] for o in objs if o["monster"]),task["head_monster"]),scene=active["scene"] if active else None,progress=active["progress"] if active else None,status="pending" if active else "unknown" if has_unknown or complete is None else "done",ready=bool(task["npc"] and complete is True and not has_pending and not has_unknown),objectives=[dict(o) for o in objs],objectives_complete=complete)); task=None
   for row in rows:
    text=_line(lines,row["y0"],row["y1"])
-   if row["kind"]=="head": flush(); task=start(text); continue
+   box=(TRACK[0],row["y0"],TRACK[2],row["y1"])
+   ddtext=_dd_text(frame,box,text)          # ddocr 认中文，比 Windows OCR 准得多
+   if row["kind"]=="head": flush(); task=start(ddtext,text); continue
    if task is None: task={"name":None,"known":False,"capture":False,"npc":None,"objs":[],"head_monster":None,"head_scene":None}
    if any(w in text for w in CAPTURE_WORDS): task["capture"]=True; continue
    if task["capture"]: continue
-   box=(TRACK[0],row["y0"],TRACK[2],row["y1"])
    if row["yellow"]:
     zoom="".join(t for _,t in ocr.read_lines(frame,(TRACK[0],max(TRACK[1],row["y0"]-2),TRACK[2],min(TRACK[3],row["y1"]+3)),scale=6)); npc=_npc_in(text) or _npc_in(zoom)
     if npc and task["known"]: task["npc"]=npc
@@ -129,7 +143,7 @@ class TrackerReader:
    done=False
    try: done=hasattr(frame,"find") and frame.find("tracker_wancheng",box,thr=.70) is not None
    except (FileNotFoundError,TypeError): pass
-   status,progress=_objective_status(text,done); monster,scene=_identify_monster(frame,box,text)
+   status,progress=_objective_status(text,done); monster,scene=_identify_monster(frame,box,ddtext)
    if monster is None and task["head_monster"]: monster,scene=task["head_monster"],task["head_scene"]
    task["objs"].append(dict(monster=monster,scene=scene,progress=progress,status=status))
   flush(); return out
