@@ -245,41 +245,36 @@ class DeliveryUI:
         return True
 
     def submit_delivery(self, item: dict[str, Any], receipt: dict[str, Any]) -> int:
-        """提交这一项，并把面板里剩下的可交付项一起交完；返回实际提交的数量。"""
-        self.device.tap(tuple(receipt["button"]["point"]))
-        if receipt['button']['kind']=='pill':
-            frame=self.device.wait(lambda x:self.core.dialog_detail_open(x) and self.core._submit_ready(x),seconds=12)
-            title=self.read_delivery_title(frame)
-            # 用户规则：交付只看黄色图标，不核对任务名对不对得上；名字只记日志。
-            if not self.detail_matches(item['name'],title):
-                try:
-                    import runlog
-                    runlog.step('交付',f'详情名称与追踪栏不同（{title} / {item["name"]}），按黄色标识继续', 'wait')
-                except Exception:
-                    pass
-            self.device.tap(self.core.DLG_BTN_TAP)
+        """把当前 NPC 面板里的待交付项交完，返回实际提交的数量。
+
+        用户规则：交付完一项，后面的会自动补到第一行，所以同一个 NPC 的点击位置是固定的；
+        这里不逐项匹配、也不核对任务名，只按「当前可见的黄色图标数」循环点那个固定位置，
+        点完再重新截图数一遍，数到 0 才结束。
+        """
         self._delivery_context = dict(receipt)
-        return 1 + self.drain_remaining()
+        return self.drain_remaining()
 
-    def drain_remaining(self, rounds: int = 6) -> int:
-        """按图标数把 NPC 面板里的可交付项一次交完，返回额外提交的次数。
+    def drain_remaining(self, rounds: int = 8) -> int:
+        """数一次黄色交付图标，就循环点同样多次，然后重新数，直到一个都没有。
 
-        用户规则：只看黄色「交付」图标，不管任务名对不对得上。
-        每轮先数面板上有几个图标，然后连交「图标数 + 1」次——面板一次只显示有限几行
-        （实测可见 5 个时可能还有 9 个待交），交掉一个后面的会顶上，所以要多点一次；
-        点完重新数，数到 0 才退出。
+        面板一次只显示有限几行（实测 10 个待交付时画面只露出 5 个），交掉一项后面
+        自动补到第一行，所以整轮都点同一个坐标即可；一轮点完必须重新截图重数。
+        返回本次提交的总数量。
         """
         submitted = 0
         for _ in range(rounds):
             frame = self.screen()
             pills = sorted(self.core.deliver_pills(frame), key=lambda p: p.y)
             if not pills:
+                # 详情页形态（该 NPC 只有一个可交付任务）：直接点绿色大按钮。
                 if self.core.dialog_detail_open(frame) and self.core._submit_ready(frame):
                     self.device.tap(self.core.DLG_BTN_TAP)
                     time.sleep(1.5); submitted += 1
                     continue
                 return submitted
-            for _ in range(len(pills) + 1):
+            first = pills[0]
+            point = (first.x + first.w // 2, first.y + first.h // 2)
+            for _ in range(len(pills)):
                 f = self.screen()
                 if self.core.dialog_detail_open(f):
                     if not self.core._submit_ready(f):
@@ -287,11 +282,9 @@ class DeliveryUI:
                     self.device.tap(self.core.DLG_BTN_TAP)
                     time.sleep(1.5); submitted += 1
                     continue
-                rows = sorted(self.core.deliver_pills(f), key=lambda p: p.y)
-                if not rows:
+                if not self.core.deliver_pills(f):
                     break
-                button = rows[0]
-                self.device.tap((button.x + button.w // 2, button.y + button.h // 2))
+                self.device.tap(point)
                 try:
                     self.device.wait(lambda x: self.core.dialog_detail_open(x) and self.core._submit_ready(x), seconds=12)
                 except RuntimeError:

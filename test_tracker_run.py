@@ -81,12 +81,13 @@ class Tests(unittest.TestCase):
    with self.scan(rows): r.step(d)
    d.travel.assert_not_called()
 
- def test_drain_submits_icon_count_plus_one(self):
-  # 用户规则：面板数到 N 个黄色交付图标，就连交 N+1 次（交掉一个后面的会顶上显示）。
+ def test_drain_submits_each_visible_icon_at_fixed_point(self):
+  # 用户规则：数到 N 个黄色交付图标，就循环点同一个首行坐标 N 次（交付后自动补位到第一行），
+  # 一轮点完再重新截图重数，不是 N+1。
   from tracker_delivery import DeliveryUI
   pill=lambda y: SimpleNamespace(x=1304,y=y,w=34,h=16)
   core=SimpleNamespace(deliver_pills=lambda f:[pill(620),pill(650),pill(680)],
-                       dialog_detail_open=lambda f:True, _submit_ready=lambda f:True, DLG_BTN_TAP=(510,674))
+                       dialog_detail_open=lambda f:False, _submit_ready=lambda f:True, DLG_BTN_TAP=(510,674))
   taps=[]
   class Dev:
    def tap(self,p): taps.append(p)
@@ -94,8 +95,9 @@ class Tests(unittest.TestCase):
   ui=DeliveryUI.__new__(DeliveryUI); ui.core=core; ui.device=Dev()
   ui.screen=lambda: object()          # DeliveryUI 基类没有 screen()，回放时由适配器提供
   with patch("tracker_delivery.time.sleep"):
-   self.assertEqual(ui.drain_remaining(rounds=1),4)
-  self.assertEqual(len(taps),4)
+   self.assertEqual(ui.drain_remaining(rounds=1),3)
+  row_taps=[t for t in taps if t!=(510,674)]
+  self.assertEqual(row_taps,[(1321,628)]*3)   # 3 次都点第一行图标中心，坐标固定
 
  def test_deliver_records_each_submitted_item(self):
   # 一次交付动作可能连交多项，账本必须逐项记录，否则 delivered 数对不上真实单数。
