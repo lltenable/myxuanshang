@@ -653,6 +653,12 @@ def chat_button(frame, slot):
 
 def chat_ensure_tall(device):
     """把聊天面板切到长模式。短模式下最上面那条链接会被切掉一半，固定坐标会失效。"""
+    # 战斗界面会整块盖住聊天面板，这时连展开按钮都找不到（实测 14:21 启动时正好在战斗）。
+    # 战斗只有 5~7 秒，等它打完再继续；不去碰自动战斗开关。
+    try:
+        wait(device, lambda f: not in_battle(f), 20)
+    except RuntimeError:
+        pass
     frame = device.screen()
     if chat_tall(frame):
         return frame
@@ -917,6 +923,12 @@ def chat_teleport(device, key, clicks=None, gap=2.0):
     for i in range(clicks):
         if i:
             time.sleep(gap)
+        # 战斗中聊天面板被战斗界面整块盖住，链接点击会落空（实测 14:05：想跳云麓却连续 5 帧还在冰石原）。
+        # 等这一场打完再点；战斗只有 5~7 秒，等得起，也不去碰自动战斗开关。
+        try:
+            wait(device, lambda f: not in_battle(f), 20)
+        except RuntimeError:
+            pass
         # 上一次点击可能把人送到了别的城市，全屏加载界面会把聊天面板盖住；
         # 先等面板重新可见，再判断链接在不在
         try:
