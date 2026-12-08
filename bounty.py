@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from vision import Frame, ROOT
+from vision import Frame, ROOT, Hit
 import ocr
 
 CONSOLE = 'D:/leidian/LDPlayer14/ldconsole.exe'
@@ -1648,12 +1648,41 @@ def _submit(device):
     return wait(device, lambda f: not dialog_detail_open(f), 15)
 
 
-def deliver_pills(frame):
-    """NPC 对话框「相关任务」列表里所有「交付」按钮的命中框。"""
-    try:
-        return frame.find_all('dlg_jiaofu_pill', DLG_LIST_BOX, thr=0.8)
-    except FileNotFoundError:
+def deliver_pills(frame, min_gap=10):
+    """NPC 对话框「相关任务」列表里所有「交付」按钮的位置。
+
+    交付按钮是**金黄色**的（实机实测最大 RGB≈(255,211,107)），不是绿色也不是灰色；
+    早先用灰色文字模板 dlg_jiaofu_pill 匹配「交付」两个字，会把「进行中」的行也算进来，
+    导致同一面板反复交出 6 次。这里改成按颜色找按钮，并限定右侧按钮区、按行去重。
+    """
+    x0, y0, x1, y1 = DLG_LIST_BOX
+    button_left = 1240                      # 按钮都在行的最右侧，任务名和黄字在左边
+    rgb = frame.rgb[y0:y1, button_left:x1]
+    r, g, b = rgb[..., 0].astype(int), rgb[..., 1].astype(int), rgb[..., 2].astype(int)
+    mask = (r > 180) & (g > 140) & (b < 130) & ((r - b) > 80)
+    if not mask.any():
         return []
+    ys, xs = mask.nonzero()
+    bands = []
+    current = [ys.min()]
+    for y in sorted(set(ys)):
+        if y - current[-1] <= 6:
+            current.append(y)
+        else:
+            bands.append((current[0], current[-1])); current = [y]
+    bands.append((current[0], current[-1]))
+    hits = []
+    for ay0, ay1 in bands:
+        if ay1 - ay0 < 12:                  # 太扁的是文字，不是按钮
+            continue
+        take = (ys >= ay0) & (ys <= ay1)
+        bx0, bx1 = int(xs[take].min()), int(xs[take].max())
+        bw, bh = bx1 - bx0 + 1, ay1 - ay0 + 1
+        # 交付按钮实测约 30x16；太大太小都是别的黄色元素（图标、任务名高光）
+        if not (24 <= bw <= 40 and 12 <= bh <= 22):
+            continue
+        hits.append(Hit(1.0, button_left + bx0, y0 + ay0, bw, bh))
+    return hits
 
 
 def name_hit(text, name):

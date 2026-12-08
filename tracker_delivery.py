@@ -264,50 +264,72 @@ class DeliveryUI:
         """把当前 NPC 面板里的待交付项交完，返回实际提交的数量。
 
         用户规则：交付完一项，后面的会自动补到第一行，所以同一个 NPC 的点击位置是固定的；
-        这里不逐项匹配、也不核对任务名，只按「当前可见的黄色图标数」循环点那个固定位置，
-        点完再重新截图数一遍，数到 0 才结束。
+        这里不逐项匹配、也不核对任务名，只按「当前可见的黄色图标数」循环点那个固定位置。
         """
         self._delivery_context = dict(receipt)
-        return self.drain_remaining()
+        return self.drain_remaining(item)
 
-    def drain_remaining(self, rounds: int = 8) -> int:
-        """数一次黄色交付图标，就循环点同样多次，然后重新数，直到一个都没有。
+    def drain_remaining(self, item: dict[str, Any] | None = None, rounds: int = 8) -> int:
+        """每一轮**重新进入 NPC 面板**，数黄色图标 N 个就循环点 N 遍；有补位继续，没有就结束。
 
-        面板一次只显示有限几行（实测 10 个待交付时画面只露出 5 个），交掉一项后面
-        自动补到第一行，所以整轮都点同一个坐标即可；一轮点完必须重新截图重数。
-        返回本次提交的总数量。
+        用户规则（2026-12-08）：面板有 2 个任务就循环完成 2 遍，第 3 遍再次查看面板——
+        还有补位的继续循环，没有就结束。
+
+        关键：交完一项后画面已经不是原来那个列表面板了（可能跳到详情页、面板会自己关掉），
+        拿旧画面判断「面板已空」会误判少交（实测 16:00：数到 2 个图标只交出 1 个就收尾）。
+        所以每轮都重新打开面板再数。
         """
         submitted = 0
-        for _ in range(rounds):
-            frame = self.screen()
+        npc = (item or {}).get("npc")
+        for round_no in range(1, rounds + 1):
+            frame = None
+            if npc:
+                try:
+                    frame = self._open_npc_list(npc)      # 重新进入面板，拿真实状态
+                except Exception as exc:
+                    self._note(f'第 {round_no} 轮：重新进入面板失败，下一轮再试（{exc}）')
+                    continue
+            if frame is None:
+                frame = self.screen()
             pills = sorted(self.core.deliver_pills(frame), key=lambda p: p.y)
             if not pills:
-                # 详情页形态（该 NPC 只有一个可交付任务）：直接点绿色大按钮。
                 if self.core.dialog_detail_open(frame) and self.core._submit_ready(frame):
                     self.device.tap(self.core.DLG_BTN_TAP)
                     time.sleep(1.5); submitted += 1
+                    self._note(f'第 {round_no} 轮：详情页直接交付，累计 {submitted}')
                     continue
+                self._note(f'第 {round_no} 轮：面板无黄色图标，结束（累计 {submitted}）')
                 return submitted
-            first = pills[0]
-            point = (first.x + first.w // 2, first.y + first.h // 2)
-            for _ in range(len(pills)):
+            self._note(f'第 {round_no} 轮：面板 {len(pills)} 个图标 → 循环点 {len(pills)} 遍')
+            point = (pills[0].x + pills[0].w // 2, pills[0].y + pills[0].h // 2)
+            for i in range(len(pills)):
                 f = self.screen()
                 if self.core.dialog_detail_open(f):
-                    if not self.core._submit_ready(f):
-                        break
-                    self.device.tap(self.core.DLG_BTN_TAP)
-                    time.sleep(1.5); submitted += 1
-                    continue
+                    if self.core._submit_ready(f):
+                        self.device.tap(self.core.DLG_BTN_TAP)
+                        time.sleep(1.5); submitted += 1
+                        self._note(f'  第 {i+1} 遍：停在详情页，直接点交付（累计 {submitted}）')
+                        continue
                 if not self.core.deliver_pills(f):
+                    self._note(f'  第 {i+1} 遍：当前画面已无图标，本轮结束、重新进面板再数')
                     break
                 self.device.tap(point)
                 try:
                     self.device.wait(lambda x: self.core.dialog_detail_open(x) and self.core._submit_ready(x), seconds=12)
                 except RuntimeError:
-                    break
+                    self._note(f'  第 {i+1} 遍：没等到详情页，继续下一遍')
+                    continue
                 self.device.tap(self.core.DLG_BTN_TAP)
                 time.sleep(1.5); submitted += 1
+                self._note(f'  第 {i+1} 遍：已点交付（累计 {submitted}）')
         return submitted
+
+    def _note(self, text: str) -> None:
+        try:
+            import runlog
+            runlog.step('交付', text, 'state')
+        except Exception:
+            pass
 
     def confirm_delivery(self, item: dict[str, Any], receipt: dict[str, Any]) -> bool:
         name, npc, before = receipt["name"], receipt["npc"], receipt["baseline"]
