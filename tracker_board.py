@@ -82,7 +82,18 @@ def fill(device, *, capacity=25, report=None, prepared=False):
     if capacity < 0:
         raise ValueError("capacity must be non-negative")
     if not prepared: bounty.chat_ready(device)
-    bounty.open_board(device)
+    try:
+        bounty.open_board(device)
+    except RuntimeError as exc:
+        # 榜单打不开（人在野外、刚传送还没落地、面板异常）不该让整轮停机：
+        # 右栏里可能已经有可交付任务，先把它们交掉，下一轮再试接单。
+        try:
+            import runlog
+            runlog.step('接单', f'赏金榜未打开，本轮先处理已有任务: {exc}', 'wait')
+        except Exception:
+            pass
+        if report: report('board_open_failed', error=str(exc))
+        return 'empty'
 
     accepted = 0
     while accepted < capacity:

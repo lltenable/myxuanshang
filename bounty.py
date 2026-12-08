@@ -1134,6 +1134,14 @@ def open_board(device, city=BOARD_CITY):
     if board_open(frame):
         return frame
     close_board(device)
+    # 野外/战斗中直接点「悬赏任务领取处」会只传送到城市、第二次寻路被加载画面或战斗吃掉，
+    # 榜单不弹（实测 13:24：人在冰石雪原启动，人到了东玄城但榜单始终没开）。
+    # 所以先用地图链接回东玄城（安全区）再点领取处；已经在城里时不产生额外传送。
+    try:
+        if not device.screen().ui('east-hud-title', HUD_CITY, 10):
+            chat_teleport(device, 'dongxuan', clicks=1)
+    except RuntimeError:
+        pass
     chat_teleport(device, 'board')
     return wait(device, board_open, 60)
 
