@@ -12,7 +12,6 @@ probe/
 
 # ---- 根目录下的现场大帧与临时截图（锚点模板统一放 templates/）----
 /*.png
-/*.jsonl
 
 # ---- IDE：保留 Run Configuration，其余是本机设置 ----
 .idea/*

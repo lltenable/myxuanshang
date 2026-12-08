@@ -1,0 +1,2 @@
+{"time": "2026-12-07T00:42:42.974219+08:00", "attempt": 1, "stage": "opening_board"}
+{"time": "2026-12-07T00:43:32.613296+08:00", "attempt": 1, "stage": "stopped", "reason": "等待界面确认超时"}

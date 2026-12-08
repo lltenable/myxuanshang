@@ -1,0 +1,3 @@
+{"time": "2026-12-07T00:56:12.353526+08:00", "attempt": 1, "stage": "opening_board"}
+{"time": "2026-12-07T00:56:24.285099+08:00", "attempt": 1, "stage": "board_open", "candidates": ["还是光舞幻蝶", "光舞幻蝶"]}
+{"time": "2026-12-07T00:56:26.953352+08:00", "attempt": 1, "stage": "stopped", "reason": "当前可见列表没有通过核对的可接击杀悬赏"}
