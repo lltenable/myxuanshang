@@ -315,7 +315,11 @@ class TrackerRun:
             row["_occurrence"]=occurrence[pair]
             active[_identity(row,occurrence[pair])]=row
         self.observe(rows)
-        current=getattr(device,"current_scene",lambda:None)() or self.last_scene
+        # 读不到场景名 = 不在野外（城里/面板/加载），不能拿 last_scene 兜底：
+        # 实测 13:34 人在东玄城，却因为上轮记忆是 bingshi 而判定「留在冰石雪原打怪」，原地空转。
+        current=getattr(device,"current_scene",lambda:None)()
+        if current is None and time.monotonic() - self.travel_at < TRAVEL_COOLDOWN:
+            return dict(scanned=len(rows),ready=0,delivered=0,active=len(active),battle=False,holding=True)
         ready=[row for row in active.values() if delivery_ready(row)]
         delivered=0
         holding=False
@@ -478,7 +482,11 @@ def live_verify(index, root, seconds, resume_board=False, resume_field=False, ba
             if not rows:
                 # 整帧读空（加载/遮挡/残影）不算「本图没活」，等下一帧。
                 time.sleep(POLL_SECONDS); continue
-            current=dev.read_scene(f) or run.last_scene
+            current=dev.read_scene(f)
+            if current is None and time.monotonic()-run.travel_at<TRAVEL_COOLDOWN:
+                # 刚转过场，HUD 可能还没刷出野外场景名；等冷却期过了再决定。
+                runlog.step('转场', '读不到场景名（多半在城市），刚转过场先等 HUD', 'wait')
+                time.sleep(POLL_SECONDS); continue
             run.observe(rows)
             candidates=scene_candidates(rows, run.progress_memory, run.unknown_streak)
             if candidates and current in candidates:
