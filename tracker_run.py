@@ -256,7 +256,9 @@ class TrackerRun:
         receipt=prepare(item)
         pending={"name":item["name"],"npc":item["npc"],"receipt":receipt}
         self.data["pending_delivery"]=pending; self.save()
-        submit(item,receipt)
+        submitted=submit(item,receipt)
+        # 交付适配器按「图标数 + 1」连交，返回实际提交数量；逐项记账，账本才等于真实单数。
+        count = submitted if isinstance(submitted,int) and submitted>0 else 1
         # 用户规则：交付不核对回执，只看 NPC 面板还有没有黄色「交付」标识；
         # 没有标识就当作已经提交完，退出即可。
         cleared=getattr(device,"delivery_cleared",None)
@@ -266,7 +268,8 @@ class TrackerRun:
                 runlog.step('交付',f"面板仍显示黄色交付标识，继续提交: {item['name']}",'wait')
             except Exception:
                 pass
-        self.data["delivered"].append({"name":item["name"],"npc":item["npc"]})
+        for _ in range(count):
+            self.data["delivered"].append({"name":item["name"],"npc":item["npc"]})
         self.data["pending_delivery"]=None; self.save()
 
     def step(self, device, *, replenish=False):

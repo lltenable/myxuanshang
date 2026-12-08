@@ -244,13 +244,13 @@ class DeliveryUI:
             return False
         return True
 
-    def submit_delivery(self, item: dict[str, Any], receipt: dict[str, Any]):
-        # 单条记录的匹配按钮来自 prepare_delivery 的 OCR/模板双重核对。
+    def submit_delivery(self, item: dict[str, Any], receipt: dict[str, Any]) -> int:
+        """提交这一项，并把面板里剩下的可交付项一起交完；返回实际提交的数量。"""
         self.device.tap(tuple(receipt["button"]["point"]))
         if receipt['button']['kind']=='pill':
             frame=self.device.wait(lambda x:self.core.dialog_detail_open(x) and self.core._submit_ready(x),seconds=12)
             title=self.read_delivery_title(frame)
-            # 用户规则：不看名字、只看黄色交付标识。名字不一致只记日志，不阻断交付。
+            # 用户规则：交付只看黄色图标，不核对任务名对不对得上；名字只记日志。
             if not self.detail_matches(item['name'],title):
                 try:
                     import runlog
@@ -259,33 +259,46 @@ class DeliveryUI:
                     pass
             self.device.tap(self.core.DLG_BTN_TAP)
         self._delivery_context = dict(receipt)
-        # 交完这一单后，把这个 NPC 面板里剩下的可交付项也一次交完：
-        # 判据只有一个——面板上还有没有黄色「交付」标识，没有就退出。
-        self.drain_remaining()
+        return 1 + self.drain_remaining()
 
-    def drain_remaining(self, limit: int = 8) -> bool:
-        """面板还有黄色交付标识就一直交，直到一个都没有。"""
-        for i in range(limit):
+    def drain_remaining(self, rounds: int = 6) -> int:
+        """按图标数把 NPC 面板里的可交付项一次交完，返回额外提交的次数。
+
+        用户规则：只看黄色「交付」图标，不管任务名对不对得上。
+        每轮先数面板上有几个图标，然后连交「图标数 + 1」次——面板一次只显示有限几行
+        （实测可见 5 个时可能还有 9 个待交），交掉一个后面的会顶上，所以要多点一次；
+        点完重新数，数到 0 才退出。
+        """
+        submitted = 0
+        for _ in range(rounds):
             frame = self.screen()
             pills = sorted(self.core.deliver_pills(frame), key=lambda p: p.y)
             if not pills:
-                return True
-            if self.core.dialog_detail_open(frame):
-                # 停在详情页且可交付：直接点大按钮
-                if self.core._submit_ready(frame):
+                if self.core.dialog_detail_open(frame) and self.core._submit_ready(frame):
                     self.device.tap(self.core.DLG_BTN_TAP)
-                    time.sleep(1.5)
+                    time.sleep(1.5); submitted += 1
                     continue
-                return True
-            button = pills[0]
-            self.device.tap((button.x + button.w // 2, button.y + button.h // 2))
-            try:
-                f2 = self.device.wait(lambda x: self.core.dialog_detail_open(x) and self.core._submit_ready(x), seconds=12)
-            except RuntimeError:
-                return False
-            self.device.tap(self.core.DLG_BTN_TAP)
-            time.sleep(1.5)
-        return False
+                return submitted
+            for _ in range(len(pills) + 1):
+                f = self.screen()
+                if self.core.dialog_detail_open(f):
+                    if not self.core._submit_ready(f):
+                        break
+                    self.device.tap(self.core.DLG_BTN_TAP)
+                    time.sleep(1.5); submitted += 1
+                    continue
+                rows = sorted(self.core.deliver_pills(f), key=lambda p: p.y)
+                if not rows:
+                    break
+                button = rows[0]
+                self.device.tap((button.x + button.w // 2, button.y + button.h // 2))
+                try:
+                    self.device.wait(lambda x: self.core.dialog_detail_open(x) and self.core._submit_ready(x), seconds=12)
+                except RuntimeError:
+                    break
+                self.device.tap(self.core.DLG_BTN_TAP)
+                time.sleep(1.5); submitted += 1
+        return submitted
 
     def confirm_delivery(self, item: dict[str, Any], receipt: dict[str, Any]) -> bool:
         name, npc, before = receipt["name"], receipt["npc"], receipt["baseline"]

@@ -81,6 +81,30 @@ class Tests(unittest.TestCase):
    with self.scan(rows): r.step(d)
    d.travel.assert_not_called()
 
+ def test_drain_submits_icon_count_plus_one(self):
+  # 用户规则：面板数到 N 个黄色交付图标，就连交 N+1 次（交掉一个后面的会顶上显示）。
+  from tracker_delivery import DeliveryUI
+  pill=lambda y: SimpleNamespace(x=1304,y=y,w=34,h=16)
+  core=SimpleNamespace(deliver_pills=lambda f:[pill(620),pill(650),pill(680)],
+                       dialog_detail_open=lambda f:True, _submit_ready=lambda f:True, DLG_BTN_TAP=(510,674))
+  taps=[]
+  class Dev:
+   def tap(self,p): taps.append(p)
+   def wait(self,predicate,seconds): return object()
+  ui=DeliveryUI.__new__(DeliveryUI); ui.core=core; ui.device=Dev()
+  ui.screen=lambda: object()          # DeliveryUI 基类没有 screen()，回放时由适配器提供
+  with patch("tracker_delivery.time.sleep"):
+   self.assertEqual(ui.drain_remaining(rounds=1),4)
+  self.assertEqual(len(taps),4)
+
+ def test_deliver_records_each_submitted_item(self):
+  # 一次交付动作可能连交多项，账本必须逐项记录，否则 delivered 数对不上真实单数。
+  d=Mock(); d.prepare_delivery.return_value={"name":"甲","npc":"npc_a","baseline":1,"button":{"point":[1,1]}}
+  d.submit_delivery.return_value=3; d.delivery_cleared.return_value=True
+  r=tr.TrackerRun(Path(self.tmp.name)/"s.json")
+  r._deliver(d,{"name":"甲","npc":"npc_a"})
+  self.assertEqual([x["name"] for x in r.data["delivered"]],["甲","甲","甲"])
+
  def test_confirmed_completion_switches_immediately(self):
   # 一级判据：本图目标全部明确完成（显示「完成」）→ 立刻转场，不等 30 秒。
   done=self._scene_rows([("九里弹蜂","yufeng","done",None),("冒险雪鼠","bingshi","pending",{"current":0,"total":15})])
