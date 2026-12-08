@@ -63,11 +63,20 @@ class DeliveryUI:
                 self.device.tap(point)
                 return self.device.wait(lambda z:dialog(z) or self.list_total(z,npc) is not None,seconds=12)
             def city(x):
-                # 只认 HUD 城市名：传送刚落地时聊天面板会被加载界面盖住，
-                # 之前连带要求 chat_visible，导致人已在东玄城却一直判不通过（实测 15:03 超时 60s）。
-                return (any('东玄城' in t for _,t in ocr.read_lines(x,self.core.SCENE_HUD_BOX))
-                        or any(t.strip()=='东玄城' for y,t in ocr.read_lines(x,(1280,0,1598,95)) if y<35))
+                # 中文城市名用「包含」而不是精确相等：实机 OCR 会带前缀噪声
+                # （实测 (1280,0,1598,95) 读出 '严0．东玄城'），精确匹配永远不成立，
+                # 导致人已经在东玄城却等满 60 秒超时。
+                return any('东玄城' in t for _,t in ocr.read_lines(x,(1280,0,1598,95)))
             def tap_link(x,stage):
+                # 野外战斗中聊天面板被战斗界面盖住，点击会落空（实测 15:41 交付时卡在这里：
+                # 人还在冰石雪原打怪，点队长链接无效，city 判据永远不成立，等满 60 秒超时）。
+                # 战斗只有 5~7 秒，等这一场打完再点，不碰自动战斗开关。
+                try:
+                    if self.core.in_battle(self.device.screen()) is True:
+                        self.device.wait(lambda z: not self.core.in_battle(z), 20)
+                        x = self.screen()
+                except Exception:
+                    pass
                 pt=self.core.chat_spot(x,npc)
                 if not pt:raise RuntimeError('当前帧未匹配东玄守卫队长链接: '+stage)
                 emit(stage,point=list(pt));self.device.tap(pt)
