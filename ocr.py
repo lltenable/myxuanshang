@@ -43,6 +43,51 @@ def ocr_words(image):
     return words
 
 
+_rapid_engine = None
+
+
+def _rapid():
+    """RapidOCR（PP-OCR ONNX）单例；不可用时返回 None。"""
+    global _rapid_engine
+    if _rapid_engine is None:
+        from rapidocr_onnxruntime import RapidOCR
+        _rapid_engine = RapidOCR()
+    return _rapid_engine
+
+
+def read_lines_rapid(frame, box, tol=14):
+    """RapidOCR 识别一整块区域，按纵向聚成行，返回 [(y 屏幕坐标, 文字)]。
+
+    相比 Windows.Media.Ocr，实机追踪栏上中文准得多（实测「雪兽和老虎」「还是光舞幻蝶」
+    「蓝怒雪兽」都能读对，Windows 会读成「唐和老」「髡舞幻蝶」「空」）。
+    它自带文本检测，名字和进度会被拆成两个框，这里按 y 近邻合并回同一行。
+    失败时回退 Windows OCR。
+    """
+    try:
+        engine = _rapid()
+    except Exception:
+        return read_lines(frame, box)
+    try:
+        result, _elapse = engine(frame.crop(box))
+    except Exception:
+        return read_lines(frame, box)
+    if not result:
+        return []
+    items = []
+    for points, text, _score in result:
+        x = min(p[0] for p in points)
+        y = min(p[1] for p in points)
+        items.append((box[1] + y, box[0] + x, str(text).replace(' ', '')))
+    items.sort()
+    lines = []
+    for y, x, text in items:
+        if lines and abs(y - lines[-1][0]) <= tol:
+            lines[-1][1].append((x, text))
+        else:
+            lines.append((y, [(x, text)]))
+    return [(y, ''.join(t for _x, t in sorted(words))) for y, words in lines]
+
+
 def read_lines_safe(frame, box, scale=3, tol=12):
     """read_lines 的容错包装：Windows OCR 偶发返回非零退出码，
     一次识别失败不该让整轮验收崩掉，读不到就当作这一区没有文字。"""

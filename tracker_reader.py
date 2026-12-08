@@ -103,7 +103,7 @@ def _npc_in(text):
  if ranked and ranked[0][0]>=.58 and (len(ranked)==1 or ranked[0][0]-ranked[1][0]>=.08): return ranked[0][1]
  return None
 class TrackerReader:
- def __init__(self,ocr_lines=None): self.ocr_lines=ocr_lines or (lambda frame,box: ocr.read_lines_safe(frame,box))
+ def __init__(self,ocr_lines=None): self.ocr_lines=ocr_lines or (lambda frame,box: ocr.read_lines_rapid(frame,box))
  def scan(self,frame)->list[dict]:
   frame=frame if isinstance(frame,Frame) or all(hasattr(frame,n) for n in ("crop","text_lines","glyph_runs","red_text","yellow_text")) else Frame(frame)
   lines=self.ocr_lines(frame,TRACK) or []; rows=_rows(frame); out=[]; task=None
@@ -122,8 +122,7 @@ class TrackerReader:
   for row in rows:
    text=_line(lines,row["y0"],row["y1"])
    box=(TRACK[0],row["y0"],TRACK[2],row["y1"])
-   ddtext=_dd_text(frame,box,text)          # ddocr 认中文，比 Windows OCR 准得多
-   if row["kind"]=="head": flush(); task=start(ddtext,text); continue
+   if row["kind"]=="head": flush(); task=start(text); continue
    if task is None: task={"name":None,"known":False,"capture":False,"npc":None,"objs":[],"head_monster":None,"head_scene":None}
    if any(w in text for w in CAPTURE_WORDS): task["capture"]=True; continue
    if task["capture"]: continue
@@ -143,7 +142,7 @@ class TrackerReader:
    done=False
    try: done=hasattr(frame,"find") and frame.find("tracker_wancheng",box,thr=.70) is not None
    except (FileNotFoundError,TypeError): pass
-   status,progress=_objective_status(text,done); monster,scene=_identify_monster(frame,box,ddtext)
+   status,progress=_objective_status(text,done); monster,scene=_identify_monster(frame,box,text)
    if monster is None and task["head_monster"]: monster,scene=task["head_monster"],task["head_scene"]
    task["objs"].append(dict(monster=monster,scene=scene,progress=progress,status=status))
   flush(); return out
