@@ -81,20 +81,29 @@ class Tests(unittest.TestCase):
    with self.scan(rows): r.step(d)
    d.travel.assert_not_called()
 
- def test_scene_switch_only_after_thirty_seconds(self):
-  # 用户要求：本图连续 30 秒都没有未完成目标才允许转场，防 OCR 抖动横跳。
+ def test_confirmed_completion_switches_immediately(self):
+  # 一级判据：本图目标全部明确完成（显示「完成」）→ 立刻转场，不等 30 秒。
   done=self._scene_rows([("九里弹蜂","yufeng","done",None),("冒险雪鼠","bingshi","pending",{"current":0,"total":15})])
   d=Mock(); d.fill.return_value="accepted"; d.screen.return_value=FakeFrame(); d.current_scene.return_value="yufeng"
   r=tr.TrackerRun(Path(self.tmp.name)/"s.json")
+  with self.scan(done): r.step(d)
+  d.travel.assert_called_once_with("bingshi")
+
+ def test_unknown_completion_waits_thirty_seconds(self):
+  # 30 秒是最后强制手段：读不出完成状态（unknown 已超过兜底帧数）才等满 30 秒。
+  rows=self._scene_rows([("九里弹蜂","yufeng","unknown",None),("冒险雪鼠","bingshi","pending",{"current":0,"total":15})])
+  d=Mock(); d.fill.return_value="accepted"; d.screen.return_value=FakeFrame(); d.current_scene.return_value="yufeng"
+  r=tr.TrackerRun(Path(self.tmp.name)/"s.json")
+  r.unknown_streak[("甲","九里弹蜂")]=tr.UNKNOWN_GIVEUP   # 已放弃等待这个目标
   clock=[1000.0]
   with patch.object(tr.time,"monotonic",lambda: clock[0]):
-   with self.scan(done): r.step(d)          # 第一次发现本图没活：开始计时
+   with self.scan(rows): r.step(d)          # 开始 30 秒计时
    d.travel.assert_not_called()
    clock[0]+=10.0
-   with self.scan(done): r.step(d)          # 10 秒：还不许走
+   with self.scan(rows): r.step(d)          # 10 秒：还不许走
    d.travel.assert_not_called()
    clock[0]+=21.0                           # 累计 31 秒
-   with self.scan(done): r.step(d)
+   with self.scan(rows): r.step(d)
    d.travel.assert_called_once_with("bingshi")
 
  def test_battle_frame_never_decides_or_travels(self):

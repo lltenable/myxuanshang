@@ -146,14 +146,41 @@ def objective_alive(obj, memory, unknown_streak):
     return unknown_streak < UNKNOWN_GIVEUP
 
 
+def scene_confirmed_done(rows, scene):
+    """本场景的目标是否**全部明确击杀完成**（一级判据）。
+
+    只认正面证据：每个目标都 status=='done'（行里显示「完成」，或进度 x>=y）。
+    只要有一个目标读不出来（unknown），就返回 False，交给 30 秒强制兜底。
+    只在野外场景调用：城里/面板里追踪栏结构不同，不参与这个判断。
+    """
+    total = 0
+    for row in rows:
+        for obj in row.get("objectives") or []:
+            if not isinstance(obj, dict):
+                continue
+            sc = obj.get("scene") or bounty.MONSTER_SCENE.get(obj.get("monster"))
+            if sc != scene:
+                continue
+            total += 1
+            if obj.get("status") != "done":
+                return False
+    return total > 0
+
+
 def scene_candidates(rows, memory, streaks):
     """本轮还有活可打的场景列表（按首次出现顺序）。"""
     out = []
     for row in rows:
         name = row.get("name")
-        for obj in row.get("objectives") or []:
-            if not isinstance(obj, dict):
-                continue
+        objectives = [o for o in (row.get("objectives") or []) if isinstance(o, dict)]
+        if not objectives:
+            # 目标行没被解析出来（只剩任务标题行）时用行级 scene 兜底：
+            # 实测 20261207-171221 就有这种行（scene=bingshi、objectives 为空）。
+            scene = row.get("scene")
+            if scene and row.get("status") != "done" and scene not in out:
+                out.append(scene)
+            continue
+        for obj in objectives:
             monster = obj.get("monster")
             scene = obj.get("scene") or bounty.MONSTER_SCENE.get(monster)
             if not scene:
@@ -301,18 +328,25 @@ class TrackerRun:
                 self.leave_since = None; self.empty_streak = 0
                 self.last_scene = current
             else:
-                # 本图看着「没活了」：要连续 30 秒都没有未完成目标才走，挡住单帧 OCR 抖动。
+                # 一级判据：本图目标是否明确击杀完成（行里出现「完成」）。
+                #   确认完成 → 立刻转场，不等计时；
+                #   读不出来（unknown）→ SCENE_HOLD_SECONDS=30 秒强制兜底；
+                #   还有 x/y 没打满（pending）→ 根本不会走到这里（本图仍在候选里）。
                 now = time.monotonic()
-                if self.leave_since is None: self.leave_since = now
-                if now - self.leave_since < SCENE_HOLD_SECONDS:
-                    holding=True
-                elif now - self.travel_at < TRAVEL_COOLDOWN:
-                    holding=True   # 刚转过场，冷却期内不再来回传
-                else:
+                if scene_confirmed_done(active.values(), current):
                     scene=candidates[0]
                     device.travel(scene); device.wait_field(scene)
                     self.travel_at=now; self.last_scene=scene
                     self.leave_since = None; self.empty_streak = 0
+                else:
+                    if self.leave_since is None: self.leave_since = now
+                    if now - self.leave_since < SCENE_HOLD_SECONDS or now - self.travel_at < TRAVEL_COOLDOWN:
+                        holding=True   # 读不出来：再观察，或刚转过场在冷却期内
+                    else:
+                        scene=candidates[0]
+                        device.travel(scene); device.wait_field(scene)
+                        self.travel_at=now; self.last_scene=scene
+                        self.leave_since = None; self.empty_streak = 0
         return {"scanned":len(rows),"ready":len(ready),"delivered":delivered,"active":len(active)-delivered,"battle":False,"holding":holding}
 
     def run(self,device,*,max_steps=None):
@@ -442,17 +476,24 @@ def live_verify(index, root, seconds, resume_board=False, resume_field=False, ba
                 run.travel_at=time.monotonic(); run.last_scene=key
                 run.leave_since=None; run.empty_streak=0
             elif candidates:
-                # 本图看起来没活了：连续 30 秒都没有未完成目标才真的转场，挡住单帧 OCR 抖动。
+                # 一级判据：本图明确完成 → 立刻走；读不出来 → 30 秒强制兜底。
                 now=time.monotonic()
-                if run.leave_since is None: run.leave_since=now
-                if now-run.leave_since>=SCENE_HOLD_SECONDS and now-run.travel_at>=TRAVEL_COOLDOWN:
+                if scene_confirmed_done(rows, current):
                     key=candidates[0]
                     if current!=key:
                         event('travel',scene=key);dev.travel(key);dev.wait_field(key)
                         run.travel_at=time.monotonic()
                     run.last_scene=key; run.leave_since=None; run.empty_streak=0
                 else:
-                    runlog.step('转场', f'本图可能已清空，等待确认（{int(now-run.leave_since)}/{int(SCENE_HOLD_SECONDS)}s）', 'wait')
+                    if run.leave_since is None: run.leave_since=now
+                    if now-run.leave_since>=SCENE_HOLD_SECONDS and now-run.travel_at>=TRAVEL_COOLDOWN:
+                        key=candidates[0]
+                        if current!=key:
+                            event('travel',scene=key);dev.travel(key);dev.wait_field(key)
+                            run.travel_at=time.monotonic()
+                        run.last_scene=key; run.leave_since=None; run.empty_streak=0
+                    else:
+                        runlog.step('转场', f'本图读不出完成状态，等待确认（{int(now-run.leave_since)}/{int(SCENE_HOLD_SECONDS)}s）', 'wait')
             else:
                 run.leave_since=None
                 run.empty_streak+=1
