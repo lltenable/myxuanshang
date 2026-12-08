@@ -1225,8 +1225,8 @@ def accept(device, frame, excluded=(), before_accept=None, max_rows=None, requir
         if objectives:
             monsters=[n for _,n,_,_ in objectives];scenes,unknown=scene_of(monsters)
             kills=sum(1 for v,_,_,_ in objectives if v!='收集')
-            if kills and kills != d_kills:
-                continue          # 详情击杀数与目标不一致说明读串了
+            if kills and d_kills and kills != d_kills:
+                continue          # 详情击杀数与目标不一致说明读串了（读不出 d_kills 时不比对）
         elif d_kills < 1 or (kills and d_kills != kills):
             continue               # 连目标都解析不出：退回旧的击杀核对
         kills = d_kills

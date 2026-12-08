@@ -63,7 +63,10 @@ class DeliveryUI:
                 self.device.tap(point)
                 return self.device.wait(lambda z:dialog(z) or self.list_total(z,npc) is not None,seconds=12)
             def city(x):
-                return self.core.chat_visible(x) and (any('东玄城' in t for _,t in ocr.read_lines(x,self.core.SCENE_HUD_BOX)) or any(t.strip()=='东玄城' for y,t in ocr.read_lines(x,(1280,0,1598,95)) if y<35))
+                # 只认 HUD 城市名：传送刚落地时聊天面板会被加载界面盖住，
+                # 之前连带要求 chat_visible，导致人已在东玄城却一直判不通过（实测 15:03 超时 60s）。
+                return (any('东玄城' in t for _,t in ocr.read_lines(x,self.core.SCENE_HUD_BOX))
+                        or any(t.strip()=='东玄城' for y,t in ocr.read_lines(x,(1280,0,1598,95)) if y<35))
             def tap_link(x,stage):
                 pt=self.core.chat_spot(x,npc)
                 if not pt:raise RuntimeError('当前帧未匹配东玄守卫队长链接: '+stage)
@@ -80,6 +83,10 @@ class DeliveryUI:
                 nonlocal streak
                 streak=streak+1 if city(x) else 0
                 return streak>=2
+            try:
+                if self.core.in_battle(self.device.screen()) is True:
+                    self.device.wait(lambda x: not self.core.in_battle(x), 20)
+            except Exception: pass
             f=self.device.wait(stable,seconds=60);emit('npc_city_verified',city='东玄城')
             if identity(f):return f if dialog(f) else open_task_list(f)
             tap_link(f,'npc_walk_tap');f=self.device.wait(identity,seconds=60)

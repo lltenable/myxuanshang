@@ -37,6 +37,8 @@ def _excluded_requirements(parts):
 def confirmed_exclusions(device,frame,entries,eligible,report=None):
     lines=ocr.read_lines(frame,bounty.BOARD_LIST)
     for row in entries:
+        if row in eligible:
+            continue          # 候选行本来就可接，不需要再去证明「它是纯捕捉」
         title=ocr.line_for(lines,row[0],row[1]) or ''
         if not title:return False
         if row not in eligible:
@@ -115,12 +117,14 @@ def fill(device, *, capacity=25, report=None, prepared=False):
             if confirmed is None:
                 confirmed=confirmed_exclusions(device,frame,entries,eligible,report)
             if not confirmed:
-                if not accepted:raise UncertainReceipt('未逐行确认纯捕捉/收集，不刷新')
-                if report:report('partial_fill_preserved',accepted_this_fill=accepted,reason='unresolved_remaining_rows')
+                # 按用户规则「不收手」：确认不了就不刷新，但也不停机——
+                # 本轮不接单（返回 empty），让主循环先去处理右栏已有的任务。
+                if accepted:
+                    if report:report('partial_fill_preserved',accepted_this_fill=accepted,reason='unresolved_remaining_rows')
+                else:
+                    if report:report('exclusions_unconfirmed_no_accept',visible_rows=len(entries))
                 bounty.close_board(device)
-                device.wait(lambda f:not bounty.board_open(f) and not f.ui('flag-blue-icon',bounty.FLAG_DIALOG,12) and bounty.chat_visible(f) and bool(bounty.tracker_rows(f)),seconds=12)
-                if report:report('partial_fill_hud_verified',accepted_this_fill=accepted)
-                return 'accepted'
+                return 'accepted' if accepted else 'empty'
             try:
                 bounty.refresh_board(device)
             except RuntimeError as exc:
