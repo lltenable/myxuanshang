@@ -1,0 +1,23 @@
+# ---- 虚拟环境（3869 MB，不入库）----
+.venv/
+__pycache__/
+*.py[cod]
+
+# ---- 运行数据与现场截图（896 MB，可再生）----
+runs/
+*.log
+
+# ---- 离线回放原始帧（372 MB / 319 张，按需在本机重采）----
+probe/
+
+# ---- 根目录下的现场大帧与临时截图（锚点模板统一放 templates/）----
+/*.png
+/*.jsonl
+
+# ---- IDE：保留 Run Configuration，其余是本机设置 ----
+.idea/*
+!.idea/runConfigurations/
+
+# ---- Windows 杂项 ----
+Thumbs.db
+desktop.ini

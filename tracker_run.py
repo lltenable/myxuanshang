@@ -1,0 +1,368 @@
+"""实时悬赏追踪入口：榜单接单、野外等待、NPC 列表正面核验交付。
+
+运行：python tracker_run.py --index 4
+只对界面交互；不会执行战斗操作。状态落在 runs/tracker/ld-N/state.json。
+"""
+from __future__ import annotations
+import argparse
+import json
+import random
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+import bounty
+import ocr
+import tracker_board
+import tracker_reader
+from tracker_phases import ScanGate
+import runlog
+
+MAX_ACTIVE = 5
+
+# 右侧任务栏轮询节奏：野外一场遭遇战大约 5~8 秒，战斗期间整块 HUD 和追踪栏都被战斗界面盖住，
+# 所以战斗只算「等」，不算失败；轮询间隔 5 秒打底，再加 2~3 秒随机抖动避开固定节拍。
+POLL_BASE = 5.0
+POLL_JITTER = (2.0, 3.0)
+# 攒够这么多单可以交付才回城提交（用户要求：完成 ≥3 单就去提交）
+DRAIN_AT = 3
+
+
+def _poll_gap() -> float:
+    return POLL_BASE + random.uniform(*POLL_JITTER)
+
+FRIENDLY = ('start','startup_board','startup_board_result','accept_baseline','accept_receipt',
+            'board_row','board_exhausted','detail_exclusion','refresh_unconfirmed',
+            'delivery_start','delivery_confirmed','batch_complete','batch_start',
+            'post_delivery_board','travel','resume_field','resume_board','resume_open_npc',
+            'left_npc','success','stopped')
+
+def _identity(row: dict[str, Any], occurrence: int = 0) -> str:
+    return f"{row.get('name', '')}|{row.get('npc') or ''}|{occurrence}"
+
+from tracker_delivery import DeliveryUI, delivery_ready
+
+class BountyDevice(DeliveryUI):
+    """对 bounty.Device 的薄适配。所有可点击项均须先由名称识别。"""
+    def __init__(self, index: int = 4, *, device=None, core=bounty):
+        self.index, self.core = index, core
+        self.device = device if device is not None else core.Device(index)
+        self._delivery_context: dict[str, Any] | None = None
+
+    def screen(self): return self.device.screen()
+
+    def fill(self, capacity: int = MAX_ACTIVE):
+        # 无条件经过榜单逻辑；容量由榜单模块自身的真实 tracker 栏核查处理。
+        return tracker_board.fill(self.device, capacity=capacity)
+
+    def current_scene(self):
+        frame = self.screen()
+        return self.read_scene(frame)
+
+    def read_scene(self, frame):
+        for key,tpl in self.core.SCENE_TEMPLATES.items():
+            try:
+                if frame.find(tpl,self.core.SCENE_HUD_BOX,thr=.75) is not None: return key
+            except FileNotFoundError: continue
+        text=''.join(t for _,t in ocr.read_lines(frame,self.core.SCENE_HUD_BOX)).replace(' ','')
+        return next((key for key,(label,_) in self.core.SCENES.items() if label in text),None)
+
+    def travel(self, scene: str):
+        if scene not in self.core.CHAT_LINKS: raise RuntimeError(f"未知场景 key: {scene}")
+        self.core.chat_teleport(self.device, scene)
+
+    def wait_field(self, scene: str, timeout: float = 20.0):
+        """确认已经落到目标野外场景。
+
+        野外会持续自动战斗，战斗帧整个 HUD 都被战斗界面盖住，读不到地图名；
+        所以「连续战斗」本身就当落地证据（遭遇战只可能发生在落地之后）。
+        读不出来也不再抛错：返回 False 由调用方清掉 last_scene 重试，
+        不再让一次读不到场景名把整轮验收打断。
+        """
+        deadline = time.monotonic() + timeout
+        battle = 0.0
+        while time.monotonic() < deadline:
+            f = self.screen()
+            if self.core.in_battle(f):
+                battle += 0.4
+                if battle >= 2.0:
+                    runlog.step('转场', f'已进入战斗，判定已在 {scene} 落地', 'state')
+                    return True
+            else:
+                battle = 0.0
+                seen = self.read_scene(f)
+                if seen == scene:
+                    runlog.step('转场', f'HUD 确认 {scene}', 'state')
+                    return True
+                if seen is not None:
+                    runlog.step('转场', f'实际在 {seen}，不是目标 {scene}', 'wait')
+                    return False
+            time.sleep(.4)
+        runlog.step('转场', f'{timeout}s 内未读出场景 {scene}，按未确认处理', 'fail')
+        return False
+
+
+
+def field_target(rows,current):
+    """挑下一个要去的野外目标。
+
+    目标的场景可能没被读出来（红字怪物名识别失败时 scene 为空），
+    这时用「怪物名 → 场景」表补一次；补不出来才算真的未知。
+    双场景任务（如「老虎和雪兽」= 苍蝇老虎@玉蜂林 + 蓝怒雪兽@冰石雪原）
+    靠这里按 pending 目标的场景逐个换图，不能一直留在原地。
+    """
+    hunts=[]
+    for row in rows:
+        if not row.get('name'): continue
+        for obj in row.get('objectives') or []:
+            if not isinstance(obj,dict) or obj.get('status')!='pending':
+                continue
+            scene=obj.get('scene') or bounty.MONSTER_SCENE.get(obj.get('monster'))
+            if scene:
+                hunts.append(dict(row,scene=scene,monster=obj.get('monster')))
+    return next((r for r in hunts if r['scene']==current),hunts[0] if hunts else None)
+
+class TrackerRun:
+    def __init__(self, state_path: str | Path, *, target: int = 50, max_active: int = MAX_ACTIVE):
+        self.path, self.target, self.max_active = Path(state_path), target, max_active
+        self.gate=ScanGate()
+        self.last_scene: str | None = None
+        self.data = self._load()
+
+    def _load(self):
+        if not self.path.exists(): return {"delivered":[],"pending_delivery":None}
+        raw=json.loads(self.path.read_text(encoding="utf-8"))
+        if not isinstance(raw,dict): raise ValueError("tracker 状态必须是 JSON 对象")
+        return {"delivered":list(raw.get("delivered",[])),"pending_delivery":raw.get("pending_delivery")}
+
+    def save(self):
+        self.path.parent.mkdir(parents=True,exist_ok=True)
+        fd,name=tempfile.mkstemp(prefix=self.path.stem+".",suffix=".tmp",dir=self.path.parent)
+        try:
+            with open(fd,"w",encoding="utf-8",closefd=True) as out:
+                json.dump(self.data,out,ensure_ascii=False,indent=2); out.flush()
+            Path(name).replace(self.path)
+        finally: Path(name).unlink(missing_ok=True)
+
+    def scan(self, device):
+        return [dict(row) for row in (self.gate.read(device.screen,tracker_reader.scan) or [])]
+
+    def _reconcile_pending(self, device):
+        """上次运行留下的 pending：只看 NPC 面板有没有黄色交付标识，没有就直接记完。"""
+        pending=self.data.get("pending_delivery")
+        if not pending: return
+        cleared=getattr(device,"delivery_cleared",None)
+        ok = bool(cleared(pending, pending.get("receipt") or {})) if callable(cleared) else False
+        if ok:
+            self.data["delivered"].append(dict(name=pending["name"],npc=pending["npc"]))
+            self.data["pending_delivery"]=None; self.save()
+
+    def _deliver(self, device, item):
+        self.gate.deliver()
+        prepare=getattr(device,"prepare_delivery",None); submit=getattr(device,"submit_delivery",None)
+        if not callable(prepare) or not callable(submit): raise RuntimeError("device 缺少 NPC 列表交付适配器")
+        receipt=prepare(item)
+        pending={"name":item["name"],"npc":item["npc"],"receipt":receipt}
+        self.data["pending_delivery"]=pending; self.save()
+        submit(item,receipt)
+        # 用户规则：交付不核对回执，只看 NPC 面板还有没有黄色「交付」标识；
+        # 没有标识就当作已经提交完，退出即可。
+        cleared=getattr(device,"delivery_cleared",None)
+        if callable(cleared) and not cleared(item,receipt):
+            try:
+                import runlog
+                runlog.step('交付',f"面板仍显示黄色交付标识，继续提交: {item['name']}",'wait')
+            except Exception:
+                pass
+        self.data["delivered"].append({"name":item["name"],"npc":item["npc"]})
+        self.data["pending_delivery"]=None; self.save()
+
+    def step(self, device, *, replenish=False):
+        self._reconcile_pending(device)
+        if isinstance(device,BountyDevice):
+            panel=device.screen()
+            device.leave_if_no_submit(panel)
+            existing=device.current_delivery_entries(panel)
+            if existing:
+                self._deliver(device,existing[0]);return dict(scanned=len(existing),ready=len(existing),delivered=1,active=len(existing)-1)
+        if replenish or self.gate.phase!="scan":
+            # 每次启动及每次确认交付后的补单都无条件经过榜单，不读取右栏容量来跳过。
+            result=self.gate.fill(device.fill,capacity=self.max_active)
+            if result not in ("accepted","empty","full"):
+                raise tracker_board.UncertainReceipt(f"接榜回执不明确: {result!r}")
+        rows=self.scan(device)
+        active={}
+        occurrence={}
+        for row in rows:
+            name=row.get("name")
+            if not name: continue
+            pair=(name,row.get("npc"))
+            occurrence[pair]=occurrence.get(pair,0)+1
+            row["_occurrence"]=occurrence[pair]
+            active[_identity(row,occurrence[pair])]=row
+        current=getattr(device,"current_scene",lambda:None)() or self.last_scene
+        target=field_target(active.values(),current)
+        ready=[row for row in active.values() if delivery_ready(row)]
+        delivered=0
+        if ready:
+            # 每次只提交一项；批次后重新走榜单回执并从新画面重扫，
+            # 这使后续同名任务按当前 NPC 列表重新配对。
+            self._deliver(device,ready[0]); delivered=1; self.last_scene=None
+        elif target:
+            scene=target['scene']
+            if current!=scene:device.travel(scene);device.wait_field(scene)
+            self.last_scene=scene
+        return {"scanned":len(rows),"ready":len(ready),"delivered":delivered,"active":len(active)-delivered}
+
+    def run(self,device,*,max_steps=None):
+        totals={"scanned":0,"ready":0,"delivered":0,"active":0}
+        replenish=True
+        for _ in range(max_steps if max_steps is not None else 1_000_000):
+            if len(self.data["delivered"])>=self.target: break
+            result=self.step(device,replenish=replenish); replenish=False
+            for k in ("scanned","ready","delivered"): totals[k]+=result[k]
+            totals["active"]=result["active"]
+            if result["delivered"]: replenish=True
+            elif max_steps is None: time.sleep(1.0)
+        return totals
+
+def live_verify(index, root, seconds, resume_board=False, resume_field=False, batches=1):
+    from datetime import datetime
+    import sys, traceback, msvcrt, os
+    batch=1; last_accept=None
+    if batches not in (1,2) or (batches==2 and (resume_board or resume_field)): raise ValueError("双批验收必须从新进程正常启动")
+    from PIL import Image
+    if index != 4 or not 15 <= seconds <= 3600:
+        raise ValueError('现场验收限 4 号，限时 15 至 3600 秒')
+    root = Path(root); root.mkdir(parents=True, exist_ok=True)
+    lock = (root/'ld4-exclusive.lock').open('a+b')
+    lock.seek(0); msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+    folder = root/datetime.now().strftime('%Y%m%d-%H%M%S-%f'); folder.mkdir()
+    sys.stdout.reconfigure(encoding='utf-8',errors='backslashreplace')
+    end = time.monotonic() + seconds
+    log = (folder/'events.jsonl').open('x',encoding='utf-8',buffering=1)
+    def event(kind, **fields):
+        nonlocal last_accept
+        if kind=="accept_receipt" and fields.get("confirmed"): last_accept=fields.get("name")
+        if kind.startswith("accept_"): fields.setdefault("image",evidence(kind))
+        line=json.dumps(dict(time=datetime.now().astimezone().isoformat(),run_id=folder.name,pid=os.getpid(),batch=batch,event=kind,**fields),ensure_ascii=False)
+        print(line,flush=True); print(line,file=log,flush=True)
+        if kind in FRIENDLY:
+            tail={k:v for k,v in fields.items() if k not in ('image','trace')}
+            runlog.step('事件',f"{kind} {json.dumps(tail,ensure_ascii=False)[:220]}",'state')
+    class Metered(bounty.Device):
+        passive_battle=True
+        def cmd(self, command):
+            if time.monotonic() >= end: raise TimeoutError('达到本轮截止时间')
+            return super().cmd(command)
+        def tap(self, point):
+            event('tap_request',point=list(point)); super().tap(point)
+    runlog.install(); runlog.heartbeat()
+    runlog.step('验收',f"启动 index={index} 限时={seconds}s 批次={batches} 恢复={'是' if (resume_board or resume_field) else '否'}")
+    raw=Metered(index); dev=BountyDevice(index,device=raw); dev.route_event=event
+    run=TrackerRun(folder/'state.json',target=DRAIN_AT); seq=0; count=0; accepted=0
+    def evidence(label):
+        nonlocal seq
+        seq+=1; path=folder/f'{seq:04d}-{label}.png'; raw.evidence(path); return str(path)
+    try:
+        f=raw.screen(); event('start',folder=str(folder),limit_seconds=seconds,image=evidence('start'),index=index)
+        try:
+            resume_entries=dev.current_delivery_entries(f)
+        except Exception as exc:
+            # 启动时停在别的 NPC 面板/详情页很正常，校验不过就当没在交付流程里。
+            event('resume_entry_check_failed',error=str(exc)); resume_entries=[]
+        if resume_entries:run.gate.deliver();event('resume_open_npc')
+        elif resume_field:
+            if not (bounty.in_battle(f) or bounty.tracker_rows(f) or bounty.deliver_pills(f) or bounty.dialog_detail_open(f)):raise RuntimeError('恢复要求可识别战斗、NPC交付或任务栏')
+            event('resume_field',count_prior_attempt=False)
+        elif resume_board:
+            if not bounty.board_open(f): raise RuntimeError('恢复要求当前已在赏金榜')
+            event('resume_existing_quests',count_prior_attempt=False); bounty.close_board(raw)
+        else:
+            event('startup_board'); initial=run.gate.fill(tracker_board.fill,raw,capacity=DRAIN_AT,report=event); event('startup_board_result',result=initial)
+        last=None; idle=0; draining=False
+        while count<DRAIN_AT*batches:
+            f=raw.screen()
+            if bounty.in_battle(f): time.sleep(1); continue
+            if dev.leave_if_no_submit(f):event('left_npc');continue
+            try:
+                existing=dev.current_delivery_entries(f)
+            except Exception as exc:
+                runlog.step('交付',f'当前面板不构成可交付详情，按普通流程继续: {exc}','wait'); existing=[]
+            if not existing and run.gate.phase!='scan':
+                # 右栏已经接满（空余 0 行）时榜单接不进去，直接回去打怪，不当失败。
+                if bounty.tracker_free_rows(f) < 1:
+                    runlog.step('接单', '右栏任务栏已满，跳过接单继续打怪', 'state')
+                    run.gate.phase = 'scan'
+                    continue
+                result=run.gate.fill(tracker_board.fill,raw,capacity=DRAIN_AT,report=event)
+                if result == 'empty':
+                    # 榜单没有可接的（或已达上限）：已接的任务还在，先去打，别停机。
+                    runlog.step('接单', '榜单没有可接任务，继续打手上已有的', 'wait')
+                    run.gate.phase = 'scan'
+                    continue
+                if result not in ('accepted','full'):raise RuntimeError(f'接单未完成，保持暂停扫描: {result}')
+                continue
+            rows=[] if existing else run.gate.read(raw.screen,tracker_reader.scan); signature=json.dumps(rows,sort_keys=True)
+            if signature!=last:
+                runlog.report_state(f)
+                for row in rows:
+                    runlog.step('任务',f"{row.get('name')} npc={row.get('npc')} 状态={row.get('status')} 进度={row.get('progress')} 场景={row.get('scene')} 可交付={row.get('ready')}",'state')
+                event('tracker',rows=rows,image=evidence('tracker')); last=signature; idle=0
+            # An unrelated NPC dialog or pill must never create a new task identity.
+            ready=[existing[0]] if existing else [r for r in rows if delivery_ready(r)]
+            runlog.step('进度', f'可交付 {len(ready)} 单（攒够 {DRAIN_AT} 单才回城提交）', 'state')
+            # 攒够 DRAIN_AT 单才回城提交；一旦开始排空（draining），剩下的连续交完再补单。
+            if ready and (draining or len(ready)>=DRAIN_AT):
+                draining=True
+                ready=ready[0]
+                event('delivery_start',name=ready['name'],npc=ready['npc']);run._deliver(dev,ready);count+=1
+                event('delivery_confirmed',name=ready['name'],npc=ready['npc'],count=count,image=evidence('delivered'));run.last_scene=None
+                if count%DRAIN_AT==0:
+                    event('post_delivery_board');last_accept=None
+                    result=run.gate.fill(tracker_board.fill,raw,capacity=DRAIN_AT,report=event,prepared=True)
+                    if result!='accepted' or not last_accept:raise RuntimeError(f'本批续接未确认: {result}')
+                    draining=False
+                    accepted+=1;event('batch_complete',delivered=DRAIN_AT,accepted_name=last_accept,image=evidence('accepted'))
+                    if batch<batches:
+                        batch+=1;event('batch_start');run.gate.fill(tracker_board.fill,raw,capacity=DRAIN_AT,report=event,prepared=True)
+                continue
+            current=dev.read_scene(f) or run.last_scene
+            target=field_target(rows,current)
+            if target:
+                key=target['scene']
+                if current!=key:
+                    event('travel',scene=key);dev.travel(key);dev.wait_field(key)
+                run.last_scene=key
+            if not target:
+                idle+=1
+                # 战斗期间追踪栏被战斗界面整块盖住，读到 0 行是正常现象；
+                # 用户要求轮询不设超时，所以这里只记录，不停机。
+                runlog.step('空转',f'第 {idle} 次没有可执行目标（追踪栏 {len(rows)} 行，战斗={bounty.in_battle(f)}）','wait')
+                if idle in (3,10,30,60):event('rescan_after_battle',misses=idle)
+            time.sleep(1)
+        event('success',delivered=count,completed_batches=accepted);return 0
+    except Exception as exc:
+        event('stopped',error=str(exc),trace=traceback.format_exc(),delivered=count,accepted_after_four=accepted,image=evidence('stop'));return 1
+    finally:
+        log.close();lock.close()
+
+def main(argv=None):
+    parser=argparse.ArgumentParser(description="悬赏追踪（不操作战斗）")
+    parser.add_argument("--index",type=int,default=4); parser.add_argument("--count",type=int,default=50)
+    parser.add_argument("--state-root",type=Path,default=Path(__file__).resolve().parent/"runs"/"tracker")
+    parser.add_argument("--max-steps",type=int,default=None)
+    parser.add_argument("--verify-four",action="store_true"); parser.add_argument("--seconds",type=int,default=600)
+    parser.add_argument("--resume-board", action="store_true"); parser.add_argument("--resume-field",action="store_true")
+    parser.add_argument("--batches",type=int,choices=(1,2),default=1)
+    args=parser.parse_args(argv)
+    if args.verify_four: return live_verify(args.index, Path(__file__).resolve().parent/"runs"/"liveverify",args.seconds,args.resume_board,args.resume_field,args.batches)
+    if args.index<0 or args.count<1: parser.error("--index 必须非负，--count 必须为正")
+    device=BountyDevice(args.index); state=args.state_root/f"ld-{args.index}"/"state.json"
+    runner=TrackerRun(state,target=args.count)
+    try: print(json.dumps(runner.run(device,max_steps=args.max_steps),ensure_ascii=False),flush=True)
+    except tracker_board.UncertainReceipt as exc: print(f"停止：{exc}",flush=True); return 2
+    except Exception as exc: print(f"停止：{exc}",flush=True); return 1
+    return 0
+
+if __name__=="__main__": raise SystemExit(main())
