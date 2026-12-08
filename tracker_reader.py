@@ -129,7 +129,9 @@ class TrackerReader:
    if task is None: task={"name":None,"known":False,"capture":False,"npc":None,"objs":[],"head_monster":None,"head_scene":None}
    if any(w in text for w in CAPTURE_WORDS): task["capture"]=True; continue
    if task["capture"]: continue
-   if row["yellow"]:
+   if row["yellow"] or ('找' in text and _npc_in(text)):
+    # 颜色判定在实机会失效（yellow=False），但「找[XXX]」这行就是「可以去交」的标志，
+    # 文本能认出来就直接算提交行，不再只依赖颜色。
     zoom="".join(t for _,t in ocr.read_lines(frame,(TRACK[0],max(TRACK[1],row["y0"]-2),TRACK[2],min(TRACK[3],row["y1"]+3)),scale=6)); npc=_npc_in(text) or _npc_in(zoom)
     if npc and task["known"]: task["npc"]=npc
     continue

@@ -267,7 +267,41 @@ class DeliveryUI:
         这里不逐项匹配、也不核对任务名，只按「当前可见的黄色图标数」循环点那个固定位置。
         """
         self._delivery_context = dict(receipt)
-        return self.drain_remaining(item)
+        submitted = self.drain_remaining(item)
+        self.leave_panel()          # 交付完必须关面板：对话框盖住追踪栏会让任务栏识别全错
+        return submitted
+
+    def leave_panel(self, attempts: int = 3) -> bool:
+        """交付完成后退出 NPC 面板：没有可交付任务时找「离开」按钮点掉。
+
+        实机 16:34：交完后人站在队长旁边，面板退成「东玄守卫队长3个任务」+「接受」按钮，
+        dialog_detail_open / dialog_list_rows / deliver_pills 全是 False，面板一直盖住追踪栏，
+        后续 scan 读出来全是「未知任务」。所以这里不靠那三个判据，直接找「离开」按钮。
+        """
+        for _ in range(attempts):
+            frame = self.screen()
+            if not (self.core.deliver_pills(frame) or self.core.dialog_detail_open(frame)):
+                try:
+                    if self.leave_if_no_submit(frame):     # OCR 找「离开」并点击
+                        return True
+                except Exception:
+                    pass
+                try:                                        # 兜底：右上角关闭
+                    self.device.tap(self.core.DLG_CLOSE)
+                    time.sleep(1.0)
+                except Exception:
+                    pass
+                frame = self.screen()
+                if not self.core.npc_panel_open(frame):
+                    return True
+            else:
+                try:
+                    self.device.tap(self.core.DLG_CLOSE)
+                    time.sleep(1.0)
+                except Exception:
+                    pass
+        self._note('面板未能关闭，任务栏可能仍被遮挡')
+        return False
 
     def drain_remaining(self, item: dict[str, Any] | None = None, rounds: int = 8) -> int:
         """每一轮**重新进入 NPC 面板**，数黄色图标 N 个就循环点 N 遍；有补位继续，没有就结束。
@@ -282,15 +316,24 @@ class DeliveryUI:
         submitted = 0
         npc = (item or {}).get("npc")
         for round_no in range(1, rounds + 1):
-            frame = None
+            frame = None; open_error = None
             if npc:
                 try:
                     frame = self._open_npc_list(npc)      # 重新进入面板，拿真实状态
                 except Exception as exc:
-                    self._note(f'第 {round_no} 轮：重新进入面板失败，下一轮再试（{exc}）')
-                    continue
+                    open_error = exc
             if frame is None:
                 frame = self.screen()
+                if open_error is not None:
+                    # 交完最后一项后面板会自己关掉、人也站在 NPC 旁边（聊天链接可能被顶走），
+                    # 这时重进面板会失败。先看当前画面：确实没有可交付就结束，不要空转重试。
+                    still = bool(self.core.deliver_pills(frame)) or (
+                        self.core.dialog_detail_open(frame) and self.core._submit_ready(frame))
+                    if not still:
+                        self._note(f'第 {round_no} 轮：重进面板失败且画面已无可交付 → 结束（累计 {submitted}）')
+                        return submitted
+                    self._note(f'第 {round_no} 轮：重进面板失败但仍有可交付，重试（{open_error}）')
+                    continue
             pills = sorted(self.core.deliver_pills(frame), key=lambda p: p.y)
             if not pills:
                 if self.core.dialog_detail_open(frame) and self.core._submit_ready(frame):

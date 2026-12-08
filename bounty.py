@@ -1050,6 +1050,25 @@ def world_map_open(frame):
     return frame.ui('world-map-logo', WORLD_LOGO, 10)
 
 
+def npc_panel_open(frame):
+    """NPC 对话框是否还开着（任务详情页 / 相关任务列表 / 接任务列表都算）。
+
+    实机 16:34：交完任务后人站在队长旁边，面板退成了「东玄守卫队长3个任务」+「接受」按钮的
+    **接任务列表**，而 dialog_detail_open / dialog_list_rows / deliver_pills 三个判据全是 False，
+    于是被误判成「面板已关闭」，面板一直盖住右侧追踪栏，后续 scan 读出来的全是未知任务。
+    """
+    if dialog_detail_open(frame):
+        return True
+    if dialog_list_rows(frame):
+        return True
+    try:
+        # 只在面板区（x < 1250）取字：右侧追踪栏从 x=1325 起，把它算进来会一直误判面板还在。
+        text = ''.join(t for _, t in ocr.read_lines(frame, (200, 530, 1250, 900)))
+    except Exception:
+        return False
+    return '个任务' in text or ('接受' in text and '任务' in text)
+
+
 def close_panels(device):
     """把挡在场景上的面板依次关掉：聊天频道 → NPC 对话框 → 赏金榜 → 地图。"""
     frame = device.screen()
