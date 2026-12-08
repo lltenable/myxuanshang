@@ -54,4 +54,5 @@ cd C:\Users\Administrator\Desktop\自动悬赏
 - `总结文档.md`（12-07 08:01，实测统计）
 - `跨语言迁移.md`（移植接口说明）
 
-注意：`bounty.py` 在 12-08 07:31 有改动（`wait_chat_visible_recover`、掉线识别），**尚未写入任何文档**。
+注意：`bounty.py` 在 12-08 07:31 的改动（`wait_chat_visible_recover`、掉线识别与自动退出）
+已补记在 `交接文档-20261208.md` 第十一节。
