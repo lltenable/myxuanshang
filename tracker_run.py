@@ -78,6 +78,8 @@ class BountyDevice(DeliveryUI):
         读不出来也不抛错：返回 False 由调用方重试，不打断整轮。
         """
         deadline = time.monotonic() + timeout
+        wrong = None
+        wrong_count = 0
         while time.monotonic() < deadline:
             f = self.screen()
             if in_battle(f):
@@ -88,8 +90,16 @@ class BountyDevice(DeliveryUI):
                 runlog.step('转场', f'HUD 确认 {scene}', 'state')
                 return True
             if seen is not None:
-                runlog.step('转场', f'实际在 {seen}，不是目标 {scene}', 'wait')
-                return False
+                # 传送会先拉起全屏世界地图，加载期间 HUD 还是出发地，读一次旧城就判失败
+                # 会把成功的传送记成失败（实测 13:16：报「实际在 yufeng」，其实人已到冰石原）。
+                if seen == wrong:
+                    wrong_count += 1
+                else:
+                    wrong, wrong_count = seen, 1
+                if wrong_count >= 5:
+                    runlog.step('转场', f'连续 {wrong_count} 帧实测在 {seen}，不是目标 {scene}', 'wait')
+                    return False
+                runlog.step('转场', f'读到 {seen}，传送可能还在加载，继续等', 'wait')
             time.sleep(1.0)
         runlog.step('转场', f'{timeout}s 内未读出场景 {scene}，按未确认处理', 'fail')
         return False
@@ -324,8 +334,9 @@ class TrackerRun:
             elif current is None:
                 # 刚启动或读不到当前场景（多半在城里）：直接出发，不用等 30 秒离场确认。
                 scene=candidates[0]
-                device.travel(scene); device.wait_field(scene)
-                self.travel_at=time.monotonic(); self.last_scene=scene
+                device.travel(scene)
+                landed=device.wait_field(scene)
+                self.travel_at=time.monotonic(); self.last_scene=scene if landed else None
                 self.leave_since = None; self.empty_streak = 0
             elif current in candidates:
                 self.leave_since = None; self.empty_streak = 0

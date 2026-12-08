@@ -64,8 +64,13 @@ def pieces_in_box(frame, box):
     return out
 
 
-def identify_box(frame, box, thr: float = 0.86):
-    """整个行区域 -> (怪物名, 场景)。多块取分数最高、且名字明确的那个。"""
+def identify_box(frame, box, thr: float = 0.78):
+    """整个行区域 -> (怪物名, 场景)。多块取分数最高、且名字明确的那个。
+
+    实机阈值：2026-12-08 在 4 号实例上实测，同一批红字模板分数落在 0.79~0.82
+    （离线回放是 0.92~0.99，实机渲染的抗锯齿会削掉字缘），原来 0.86 会把整栏判成
+    认不出来、导致「有任务但以为没活」原地空转。0.78 仍保留 margin 判据防误认。
+    """
     best = (None, None, 0.0)
     for piece in pieces_in_box(frame, box):
         name, scene, score = identify(piece, thr=thr)
@@ -76,7 +81,7 @@ def identify_box(frame, box, thr: float = 0.86):
     return best
 
 
-def identify(piece: np.ndarray, thr: float = 0.86, margin: float = 0.05):
+def identify(piece: np.ndarray, thr: float = 0.78, margin: float = 0.05):
     """一块红字掩码 -> (怪物名, 场景, 分数)。认不出返回 (None, None, 0)。"""
     items = load()
     if piece is None or not items:

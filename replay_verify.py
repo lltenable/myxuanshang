@@ -43,12 +43,12 @@ def load_all():
     return ids, name_of, role_of, glyphs
 
 
-def match(p, ids, name_of=None, thr=0.86, margin=0.05):
+def match(p, ids, name_of=None, thr=0.78, margin=0.05):
     """整块匹配：取最高分，并要求领先第二名足够多。
 
-    同一名字在不同帧里会有 1~2px 的字位漂移，分数落在 0.82~0.89；
-    阈值取 0.86 且领先第二名 0.05 以上，比死卡 0.90 更贴合实况，
-    又不会把两个不同的名字混为一谈。
+    阈值必须与运行时（tracker_lib.identify 的 0.78）保持一致，否则回放验的不是真实行为。
+    2026-12-08 实机实测：probe 素材分数 0.82~0.99，实机渲染帧只有 0.79~0.82，
+    统一用 0.78 + 领先 0.05 才既能认出来、又不会把两个名字混为一谈。
     """
     h, w = p.shape
     scored = []
