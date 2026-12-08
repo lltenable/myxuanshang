@@ -63,20 +63,15 @@ def main(frames: int = 20):
         elif not candidates:
             decision = "空转（没有有活的目标，该回城）"
             leave_since = None
-        elif tr.scene_confirmed_done(rows, current):
-            decision = f"立即跳 → {candidates[0]}（本图目标明确完成）"
-            leave_since = None
+        elif not candidates:
+            decision = "空转（没有有活的目标，该回城）"
         else:
-            now = time.monotonic()
-            if leave_since is None:
-                leave_since = now
-            waited = now - leave_since
-            if waited >= tr.SCENE_HOLD_SECONDS:
-                decision = f"计时跳 → {candidates[0]}（读不出完成状态，已等 {waited:.0f}s）"
-                leave_since = None
-                travel_at = now
+            # 用户规则：每 3 秒读一次，本图没活就立刻转场（6 秒防抖冷却）
+            if time.monotonic() - travel_at < tr.TRAVEL_COOLDOWN:
+                decision = "冷却中"
             else:
-                decision = f"等待确认（{waited:.0f}/{int(tr.SCENE_HOLD_SECONDS)}s）"
+                decision = f"立即跳 → {candidates[0]}（本图没活）"
+                travel_at = time.monotonic()
         print(f"      → {decision}")
         log.append((i, current, str(candidates), decision))
         time.sleep(tr.POLL_SECONDS)

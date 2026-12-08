@@ -45,21 +45,15 @@ def main(rounds: int = 8):
         if current is None:
             if candidates: decision, scene = "出发", candidates[0]
         elif current in candidates:
-            decision = "留"
-            leave_since = None
+            decision = "留（本图还有活）"
         elif not candidates:
-            decision = "空转（无有活目标）"
-            leave_since = None
-        elif tr.scene_confirmed_done(rows, current):
-            decision, scene = "立即跳", candidates[0]
+            decision = "空转（没有有活的目标）"
         else:
-            now = time.monotonic()
-            leave_since = leave_since or now
-            waited = now - leave_since
-            if waited >= tr.SCENE_HOLD_SECONDS and now - travel_at >= tr.TRAVEL_COOLDOWN:
-                decision, scene = f"计时跳（已等 {waited:.0f}s）", candidates[0]
+            # 用户规则：每 3 秒读一次，本图没活就立刻转场（6 秒防抖冷却）
+            if time.monotonic() - travel_at < tr.TRAVEL_COOLDOWN:
+                decision = "冷却中"
             else:
-                decision = f"等待确认（{waited:.0f}/{int(tr.SCENE_HOLD_SECONDS)}s）"
+                decision, scene = "立即跳", candidates[0]
         print(f"      → {decision}")
         if scene:
             spot = None
